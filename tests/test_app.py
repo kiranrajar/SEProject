@@ -179,3 +179,9 @@ def test_vercel_path_restored(adm):
     assert c.get("/api/index?__path=api/session").json()["needed"] is False
     assert adm.get("/api/index?__path=api/alerts&status=closed").status_code == 200
     r = mk().post("/api/index?__path=api/login", json={"email": "a@x.io", "password": PW, "code": "000000"}); assert r.status_code == 401
+
+def test_enrollment_includes_qr(adm):
+    r = adm.post("/api/users", json={"email": "q@x.io", "password": PW, "role": "viewer"}).json()
+    assert len(r["qr"]) == len(r["qr"][0]) >= 21 and set("".join(r["qr"])) <= {"0", "1"}
+    from app import qr
+    assert qr.rows(r["otpauth"]) == r["qr"]

@@ -8,7 +8,7 @@ CPU-only. No cloud APIs, no external fonts or CDNs.
 
     docker compose up -d --build        # then open http://localhost:8000
 
-First visit shows setup: create the admin, add the key to an authenticator app, save the recovery codes.
+First visit shows setup: create the admin, scan the QR code with an authenticator app, save the recovery codes.
 Then press **Load sample data** on the overview to see the agent work on a realistic incident.
 
 Optional local LLM (small model, CPU) for free-form questions and second-opinion summaries:
@@ -32,7 +32,7 @@ recycles an instance (usually after some idle time). So on Vercel the admin acco
 fresh start, and the sample incident can be reloaded automatically. Alerts, notes, uploads and the audit log do **not** survive a reset.
 For real use, run the Docker image on a host with a persistent volume (Railway, Render, Fly.io, a VPS).
 
-1. Make an authenticator key: `python scripts/new_totp_secret.py you@example.com` and add it to your authenticator app.
+1. Make an authenticator key: `python scripts/new_totp_secret.py you@example.com`. It prints the key and saves `riskbyte-authenticator-qr.svg`: open that file and scan it with your authenticator app, then delete it.
 2. In Vercel: **Add New → Project →** import this repo. Framework preset: **Other**. Leave build settings empty.
 3. Add environment variables:
 

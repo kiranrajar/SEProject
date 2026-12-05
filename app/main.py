@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
-from . import core as C, agent as A, samples
+from . import core as C, agent as A, samples, qr
 from .core import q, x, audit
 
 C.init()
@@ -69,7 +69,8 @@ def enroll(email, password, role):
     secret = C.totp_secret(); rec = [secrets.token_hex(5) for _ in range(8)]
     try: x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email, PH.hash(password), secret, role, json.dumps([sha(r) for r in rec]), time.time()))
     except Exception: raise HTTPException(400, "A user with that email already exists")
-    return {"email": email, "totp_secret": secret, "otpauth": C.totp_uri(secret, email), "recovery_codes": rec}
+    uri = C.totp_uri(secret, email)
+    return {"email": email, "totp_secret": secret, "otpauth": uri, "qr": qr.rows(uri), "recovery_codes": rec}
 
 def check_code(u, code, col):
     code = (code or "").strip().replace(" ", "")

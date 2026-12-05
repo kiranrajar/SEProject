@@ -147,7 +147,9 @@ function secretBlock(r) {
   const grouped = r.totp_secret.match(/.{1,4}/g).join(' ');
   const dl = () => { const a = h('a', { href: URL.createObjectURL(new Blob([`RiskByte recovery codes for ${r.email}\nEach code works once.\n\n${r.recovery_codes.join('\n')}\n`], { type: 'text/plain' })), download: 'riskbyte-recovery-codes.txt' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
   return h('div', {},
-    h('label', { class: 'f' }, 'Add this key to your authenticator app'), h('div', { class: 'secret' }, grouped),
+    r.qr ? h('div', { class: 'qrwrap' }, qrCode(r.qr), h('div', {}, h('b', {}, 'Scan with your authenticator app'),
+      h('p', { class: 'mut' }, 'Open Google Authenticator, Microsoft Authenticator or similar, tap Add (+), choose Scan a QR code and point your camera here.'))) : null,
+    h('label', { class: 'f' }, r.qr ? 'Can\u2019t scan? Enter this key instead' : 'Add this key to your authenticator app'), h('div', { class: 'secret' }, grouped),
     h('div', { class: 'row' },
       btn('Copy key', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(r.totp_secret).then(() => toast('Key copied'), () => toast('Copy failed: select the key and copy it manually', true)) }, 'copy'),
       h('a', { class: 'btn sm ghost', href: r.otpauth }, 'Open in authenticator app')),
@@ -155,10 +157,17 @@ function secretBlock(r) {
     h('div', { class: 'codes' }, r.recovery_codes.map(c => h('span', {}, c))),
     btn('Download codes', { class: 'btn sm', onclick: dl }, 'download'));
 }
+function qrCode(rows) {
+  const n = rows.length, q = 4, size = n + q * 2;
+  let d = '';
+  rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') d += `M${x + q},${y + q}h1v1h-1z`; });
+  return s('svg', { class: 'qr', viewBox: `0 0 ${size} ${size}`, width: 196, height: 196, 'shape-rendering': 'crispEdges', role: 'img', 'aria-label': 'QR code for your authenticator app' },
+    s('rect', { width: size, height: size, fill: '#ffffff' }), s('path', { d, fill: '#000000' }));
+}
 function enrolled(r, first) {
   authShell(h('div', {},
     h('div', { class: 'steps-auth' }, h('i', { class: 'on' }), h('i', { class: 'on' }), h('i')),
-    h('h2', {}, 'Turn on two-factor sign-in'), h('p', { class: 'lead' }, 'In Google Authenticator, Microsoft Authenticator, 1Password or similar, add an account using the key below.'),
+    h('h2', {}, 'Turn on two-factor sign-in'), h('p', { class: 'lead' }, 'Scan the QR code with your authenticator app to link it to this account, then save your recovery codes.'),
     secretBlock(r), h('div', { css: { height: '20px' } }),
     btn(first ? 'I saved them, continue to sign in' : 'Continue', { class: 'btn pri', onclick: loginView })));
 }
