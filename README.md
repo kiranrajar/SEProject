@@ -25,6 +25,29 @@ Use HTTPS in any real deployment and remove `RB_INSECURE_DEV` (that switches on 
 
 Tests: `pip install pytest httpx && RB_RSA_BITS=2048 pytest tests`
 
+## Deploy on Vercel (demo mode)
+
+Vercel runs RiskByte as a serverless function. It has no permanent disk: the database lives in `/tmp` and is wiped whenever Vercel
+recycles an instance (usually after some idle time). So on Vercel the admin account is created from environment variables on every
+fresh start, and the sample incident can be reloaded automatically. Alerts, notes, uploads and the audit log do **not** survive a reset.
+For real use, run the Docker image on a host with a persistent volume (Railway, Render, Fly.io, a VPS).
+
+1. Make an authenticator key: `python scripts/new_totp_secret.py you@example.com` and add it to your authenticator app.
+2. In Vercel: **Add New → Project →** import this repo. Framework preset: **Other**. Leave build settings empty.
+3. Add environment variables:
+
+   | Name | Value |
+   |---|---|
+   | `RB_ADMIN_EMAIL` | your email |
+   | `RB_ADMIN_PASSWORD` | 12+ characters |
+   | `RB_ADMIN_TOTP` | the key from step 1 |
+   | `RB_DEMO_DATA` | `1` to load the sample incident on every fresh start |
+   | `RB_RSA_BITS` | `2048` (faster cold starts) |
+
+4. Deploy, open the URL and sign in with your email, password and the 6-digit code.
+
+Vercel limits uploads to about 4.5 MB per request and has no local LLM, so the optional AI features report that the model is unavailable.
+
 ## What the agent does
 
 | Stage | What happens |

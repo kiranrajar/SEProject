@@ -158,3 +158,16 @@ def test_migrates_old_database(tmp_path):
         C.DATA = tmp_path; C.init(); cols = {r[1] for r in sqlite3.connect(tmp_path / "rb.db").execute("pragma table_info(alerts)")}
         assert {"risk", "summary", "assignee"} <= cols
     finally: C.DATA = old
+
+def test_bootstrap_from_env(tmp_path, monkeypatch):
+    from app import main as M
+    old = C.DATA; C.DATA = tmp_path; (tmp_path / "files").mkdir()
+    try:
+        C.init(); secret = C.totp_secret()
+        monkeypatch.setenv("RB_ADMIN_EMAIL", "Boss@X.io"); monkeypatch.setenv("RB_ADMIN_PASSWORD", PW)
+        monkeypatch.setenv("RB_ADMIN_TOTP", secret); monkeypatch.setenv("RB_DEMO_DATA", "1")
+        M.bootstrap(); M.bootstrap()                                   # second call is a no-op
+        c = mk(); assert c.get("/api/session").json() == {"needed": False, "user": None}
+        login(c, "boss@x.io", secret); assert c.get("/api/overview").json()["files"] == 5
+        assert len(c.get("/api/users").json()) == 1
+    finally: C.DATA = old

@@ -6,7 +6,8 @@ from urllib.parse import quote, unquote_plus
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 
-DATA = Path(os.environ.get("RB_DATA", "data")); (DATA / "files").mkdir(parents=True, exist_ok=True)
+# Vercel (and other serverless hosts) only allow writing to /tmp, and it is wiped whenever an instance is recycled.
+DATA = Path(os.environ.get("RB_DATA") or ("/tmp/riskbyte" if os.environ.get("VERCEL") else "data")); (DATA / "files").mkdir(parents=True, exist_ok=True)
 LOCK = threading.RLock()
 LIM = 50 * 1024 * 1024
 SCHEMA = """

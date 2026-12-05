@@ -178,17 +178,18 @@ async def upload(r, s, b):
         info.update(file_id=fid, sha256=digest, alerts_created=new, alerts_touched=touched, actions_proposed=prop); return info
     return await run_in_threadpool(work)
 
-@api("/demo", ["POST"], role="admin")
-def demo(r, s, b):
+def load_samples(who):
     for v, k, note in samples.WATCHLIST:
         if not q("select 1 from iocs where value=?", (v,), one=True):
-            x("insert into iocs(value,kind,note,added_by,ts) values(?,?,?,?,?)", (v, k, note, s["email"], time.time()))
+            x("insert into iocs(value,kind,note,added_by,ts) values(?,?,?,?,?)", (v, k, note, who, time.time()))
     tot = {"files": 0, "events": 0, "alerts_created": 0, "actions_proposed": 0}
     for name, text in samples.build():
         fm, evs, bad = C.parse(name, text); data = text.encode()
-        _, _, new, _, prop = store(name, data, s["email"], evs, bad, {fm})
+        _, _, new, _, prop = store(name, data, who, evs, bad, {fm})
         tot["files"] += 1; tot["events"] += len(evs); tot["alerts_created"] += new; tot["actions_proposed"] += prop
     return tot
+@api("/demo", ["POST"], role="admin")
+def demo(r, s, b): return load_samples(s["email"])
 @api("/files", role="viewer")
 def files(r, s, b): return [dict(f) for f in q("select id,name,sha,fmt,parsed,failed,uploader,ts from files order by id desc limit 100")]
 
@@ -333,6 +334,23 @@ def audit_export(r, s, b):
     body = json.dumps({"public_key": pub, "entries": [dict(a) for a in q("select * from audit order by id")]}, indent=1)
     audit(s["email"], "audit_exported")
     return Response(body, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="riskbyte-audit-{time.strftime("%Y%m%d")}.json"'})
+
+# ---------- bootstrap from environment (serverless hosts with no persistent disk) ----------
+def bootstrap():
+    """If RB_ADMIN_EMAIL / RB_ADMIN_PASSWORD / RB_ADMIN_TOTP are set, recreate that admin on a fresh database so the
+    public setup page is never exposed and the same authenticator entry keeps working after the host wipes /tmp.
+    RB_DEMO_DATA=1 also reloads the sample incident whenever the database starts empty."""
+    email, pw, secret = (os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_ADMIN_TOTP"))
+    if not (email and pw and secret): return
+    secret = secret.replace(" ", "").upper()
+    try: C.totp_at(secret)
+    except Exception: log.error("RB_ADMIN_TOTP is not valid base32; admin not created"); return
+    with C.LOCK:
+        if q("select 1 from users limit 1", one=True): return
+        x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email.lower(), PH.hash(pw), secret, "admin", "[]", time.time()))
+    audit("system", "setup", "admin created from environment")
+    if os.environ.get("RB_DEMO_DATA") == "1" and not q("select 1 from files limit 1", one=True): load_samples("system")
+bootstrap()
 
 # ---------- app ----------
 SEC = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
