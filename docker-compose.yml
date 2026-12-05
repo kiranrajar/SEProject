@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]   # put a TLS proxy (Caddy/Traefik) in front for real use
+    environment:
+      RB_INSECURE_DEV: "1"            # remove once served over HTTPS (enables __Host- Secure cookie)
+      OLLAMA_URL: http://ollama:11434
+    volumes: [rbdata:/data]
+  ollama:                              # optional CPU-only AI: docker compose --profile ai up -d
+    image: ollama/ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    volumes: [ollama:/root/.ollama]
+volumes: {rbdata: {}, ollama: {}}
