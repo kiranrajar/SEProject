@@ -171,3 +171,11 @@ def test_bootstrap_from_env(tmp_path, monkeypatch):
         login(c, "boss@x.io", secret); assert c.get("/api/overview").json()["files"] == 5
         assert len(c.get("/api/users").json()) == 1
     finally: C.DATA = old
+
+def test_vercel_path_restored(adm):
+    c = mk()
+    assert "RiskByte" in c.get("/api/index?__path=").text
+    assert c.get("/api/index?__path=app.js").headers["content-type"].startswith("text/javascript")
+    assert c.get("/api/index?__path=api/session").json()["needed"] is False
+    assert adm.get("/api/index?__path=api/alerts&status=closed").status_code == 200
+    r = mk().post("/api/index?__path=api/login", json={"email": "a@x.io", "password": PW, "code": "000000"}); assert r.status_code == 401

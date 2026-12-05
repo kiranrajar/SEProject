@@ -367,6 +367,20 @@ class SecurityHeaders:
             await send(m)
         await self.app(scope, receive, wrapped)
 
+class VercelPath:
+    """Vercel rewrites every URL to /api/index (see vercel.json) and passes the original path as ?__path=.
+    Restore it so routing sees the page or API endpoint that was actually requested."""
+    def __init__(self, app): self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/api/index"):
+            from urllib.parse import parse_qsl, urlencode
+            qs = parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+            orig = [v for k, v in qs if k == "__path"]
+            if orig or scope["path"].rstrip("/") in ("/api/index", "/api/index.py"):
+                path = "/" + (orig[0] if orig else "").lstrip("/")
+                scope = dict(scope, path=path, raw_path=path.encode(), query_string=urlencode([(k, v) for k, v in qs if k != "__path"]).encode())
+        await self.app(scope, receive, send)
+
 async def http_error(request, exc): return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 async def server_error(request, exc):
     cid = uuid.uuid4().hex[:8]; log.exception("error %s", cid)
@@ -375,4 +389,4 @@ async def api_404(request): raise HTTPException(404, "Unknown API endpoint")
 
 app = Starlette(routes=ROUTES + [Route("/api/{rest:path}", api_404, methods=["GET", "POST", "PUT", "DELETE"]),
                                  Mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))],
-                middleware=[Middleware(SecurityHeaders)], exception_handlers={HTTPException: http_error, Exception: server_error})
+                middleware=[Middleware(VercelPath), Middleware(SecurityHeaders)], exception_handlers={HTTPException: http_error, Exception: server_error})
