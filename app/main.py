@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
-from . import core as C, agent as A, samples, qr
+from . import core as C, agent as A, samples
 from .core import q, x, audit
 
 C.init()
@@ -25,10 +25,10 @@ log = logging.getLogger("riskbyte"); sha = lambda s: hashlib.sha256(s.encode()).
 # Serverless hosts (Vercel) run several short-lived copies of the app, each with its own temporary database.
 # There the admin must come from environment variables and sessions must be signed cookies that any copy can verify.
 SERVERLESS = bool(os.environ.get("VERCEL"))
-_ENV = {k: os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_ADMIN_TOTP", "RB_SESSION_KEY")}
-ENV_ADMIN = bool(_ENV["RB_ADMIN_EMAIL"] and _ENV["RB_ADMIN_PASSWORD"] and _ENV["RB_ADMIN_TOTP"])
-SKEY = hashlib.sha256(("riskbyte-session|" + (_ENV["RB_SESSION_KEY"] or _ENV["RB_ADMIN_TOTP"] + "|" + _ENV["RB_ADMIN_PASSWORD"])).encode()).digest() if (ENV_ADMIN or _ENV["RB_SESSION_KEY"]) else None
-UNCONFIGURED = "This deployment is not configured. Set RB_ADMIN_EMAIL, RB_ADMIN_PASSWORD and RB_ADMIN_TOTP in the hosting settings, then redeploy."
+_ENV = {k: os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_SESSION_KEY")}
+ENV_ADMIN = bool(_ENV["RB_ADMIN_EMAIL"] and _ENV["RB_ADMIN_PASSWORD"])
+SKEY = hashlib.sha256(("riskbyte-session|" + (_ENV["RB_SESSION_KEY"] or _ENV["RB_ADMIN_EMAIL"].lower() + "|" + _ENV["RB_ADMIN_PASSWORD"])).encode()).digest() if (ENV_ADMIN or _ENV["RB_SESSION_KEY"]) else None
+UNCONFIGURED = "This deployment is not configured. Set RB_ADMIN_EMAIL and RB_ADMIN_PASSWORD in the hosting settings, then redeploy."
 b64e = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
 b64d = lambda t: base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
 ROUTES = []
@@ -93,21 +93,13 @@ def enroll(email, password, role):
     if not EMAIL.match(email): raise HTTPException(400, "Enter a valid email address")
     if len(password) < 12: raise HTTPException(400, "Password must be at least 12 characters")
     if len(password) > 256: raise HTTPException(400, "Password is too long")
-    secret = C.totp_secret(); rec = [secrets.token_hex(5) for _ in range(8)]
-    try: x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email, PH.hash(password), secret, role, json.dumps([sha(r) for r in rec]), time.time()))
+    try: x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email, PH.hash(password), "", role, "[]", time.time()))
     except Exception: raise HTTPException(400, "A user with that email already exists")
-    uri = C.totp_uri(secret, email)
-    return {"email": email, "totp_secret": secret, "otpauth": uri, "qr": qr.rows(uri), "recovery_codes": rec}
+    return {"email": email, "role": role}
 
-def check_code(u, code, col):
-    code = (code or "").strip().replace(" ", "")
-    if code.isdigit() and len(code) == 6 and C.totp_verify(u["totp"], code):
-        if u[col] == code: return False                                  # replay protection
-        x(f"update users set {col}=? where id=?", (code, u["id"])); return True
-    rec = json.loads(u["recovery"] or "[]")
-    if col == "last_code" and sha(code.lower()) in rec:
-        rec.remove(sha(code.lower())); x("update users set recovery=? where id=?", (json.dumps(rec), u["id"])); return True
-    return False
+def password_ok(u, pw):
+    try: return bool(u) and PH.verify(u["pw"], pw or "")
+    except Exception: return False
 
 @api("/health")
 def health(r, s, b): return {"status": "ok"}
@@ -123,16 +115,14 @@ def setup(r, s, b):
 @api("/login", ["POST"])
 def login(r, s, b):
     if SERVERLESS and not ENV_ADMIN: raise HTTPException(503, UNCONFIGURED)
-    email, pw, code = field(b, "email", required=False).lower(), field(b, "password", 256, False), field(b, "code", 40, False)
+    email, pw = field(b, "email", required=False).lower(), field(b, "password", 256, False)
     u = q("select * from users where email=?", (email,), one=True); ok = False
-    if u and u["locked"] < time.time():
-        try: PH.verify(u["pw"], pw); ok = check_code(u, code, "last_code")
-        except Exception: ok = False
+    if u and u["locked"] < time.time(): ok = password_ok(u, pw)
     else: PH.hash("timing-equaliser")
     if not ok:
         if u and u["locked"] < time.time():
             f = u["fails"] + 1; x("update users set fails=?, locked=? where id=?", (0 if f >= 5 else f, time.time() + 300 if f >= 5 else 0, u["id"]))
-        audit(email[:80] or "unknown", "login_failed"); raise HTTPException(401, "Invalid credentials")
+        audit(email[:80] or "unknown", "login_failed"); raise HTTPException(401, "Invalid email or password")
     x("update users set fails=0 where id=?", (u["id"],)); now = time.time()
     if SKEY: tok = sign_session(u["email"], now, now, secrets.token_urlsafe(24))   # valid on every copy of the app
     else:
@@ -160,8 +150,8 @@ def logout(r, s, b):
 # ---------- users ----------
 @api("/users", role="admin")
 def users(r, s, b):
-    return [{"id": u["id"], "email": u["email"], "role": u["role"], "locked": u["locked"] > time.time(), "created": u["created"],
-             "recovery_left": len(json.loads(u["recovery"] or "[]"))} for u in q("select * from users order by id")]
+    return [{"id": u["id"], "email": u["email"], "role": u["role"], "locked": u["locked"] > time.time(), "created": u["created"]}
+            for u in q("select * from users order by id")]
 @api("/users", ["POST"], role="admin")
 def new_user(r, s, b):
     role = field(b, "role", 20, False) or "analyst"
@@ -299,8 +289,8 @@ def preview(r, s, b):
 def approve(r, s, b):
     i = pid(r); a = q("select * from actions where id=? and state='proposed'", (i,), one=True)
     if not a: raise HTTPException(404, "This action is not waiting for approval")
-    if not check_code(q("select * from users where email=?", (s["email"],), one=True), field(b, "code", 12, False), "last_step"):
-        audit(s["email"], "approval_mfa_failed", f"#{i}"); raise HTTPException(401, "Fresh MFA code required")
+    if not password_ok(q("select * from users where email=?", (s["email"],), one=True), field(b, "password", 256, False)):   # step-up confirmation
+        audit(s["email"], "approval_confirm_failed", f"#{i}"); raise HTTPException(401, "Password confirmation failed")
     x("update actions set state='approved_not_executed', approved_by=? where id=?", (s["email"], i)); audit(s["email"], "action_approved", f"#{i} (not executed: no integration)")
     return {"state": "approved_not_executed"}
 @api("/actions/{id:int}/reject", ["POST"], role="analyst")
@@ -372,25 +362,19 @@ def audit_export(r, s, b):
 
 # ---------- bootstrap from environment (serverless hosts with no persistent disk) ----------
 def bootstrap():
-    """If RB_ADMIN_EMAIL / RB_ADMIN_PASSWORD / RB_ADMIN_TOTP are set, recreate that admin on a fresh database so the
-    public setup page is never exposed and the same authenticator entry keeps working after the host wipes /tmp.
-    RB_DEMO_DATA=1 also reloads the sample incident whenever the database starts empty."""
-    email, pw, secret = (os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_ADMIN_TOTP"))
-    if not (email and pw and secret): return
-    secret = secret.replace(" ", "").upper()
-    try: C.totp_at(secret)
-    except Exception: log.error("RB_ADMIN_TOTP is not valid base32; admin not created"); return
+    """If RB_ADMIN_EMAIL / RB_ADMIN_PASSWORD are set, recreate that admin on a fresh database so the public setup page is
+    never exposed and sign-in keeps working after the host wipes /tmp. RB_DEMO_DATA=1 also reloads the sample incident."""
+    email, pw = (os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD"))
+    if not (email and pw): return
+    if len(pw) < 12: log.error("RB_ADMIN_PASSWORD must be at least 12 characters; admin not created"); return
     with C.LOCK:
         u = q("select * from users where email=?", (email.lower(),), one=True)
         if u:                                                     # keep the env admin in step with the settings
-            ok = False
-            try: ok = PH.verify(u["pw"], pw)
-            except Exception: pass
-            if u["totp"] != secret or not ok or u["role"] != "admin":
-                x("update users set totp=?, pw=?, role='admin', fails=0, locked=0 where id=?", (secret, PH.hash(pw), u["id"]))
+            if not password_ok(u, pw) or u["role"] != "admin":
+                x("update users set pw=?, role='admin', fails=0, locked=0 where id=?", (PH.hash(pw), u["id"]))
             return
         if q("select 1 from users limit 1", one=True): return
-        x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email.lower(), PH.hash(pw), secret, "admin", "[]", time.time()))
+        x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email.lower(), PH.hash(pw), "", "admin", "[]", time.time()))
     audit("system", "setup", "admin created from environment")
     if os.environ.get("RB_DEMO_DATA") == "1" and not q("select 1 from files limit 1", one=True): load_samples("system")
 bootstrap()

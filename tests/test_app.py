@@ -8,20 +8,15 @@ from app import core as C, samples
 PW = "correct horse battery"
 EVE = json.dumps({"timestamp": "2026-01-01T00:00:00", "event_type": "alert", "src_ip": "10.0.0.9", "dest_ip": "10.0.0.2", "alert": {"signature": "ET WEB attack", "severity": 1, "category": "Web Application Attack"}})
 mk = lambda: TestClient(app, base_url="https://testserver")
-now_code = lambda secret: C.totp_at(secret)
-def login(c, email, secret):
-    r = c.post("/api/login", json={"email": email, "password": PW, "code": now_code(secret)}); assert r.status_code == 200, r.text
+def login(c, email, pw=PW):
+    r = c.post("/api/login", json={"email": email, "password": pw}); assert r.status_code == 200, r.text
     c.headers["X-CSRF"] = c.get("/api/me").json()["csrf"]
 def up(c, name, body, dry=0): return c.post(f"/api/upload?dry={dry}", files={"file": (name, body)})
 
 @pytest.fixture(scope="module")
 def adm():
-    c = mk(); s = c.post("/api/setup", json={"email": "a@x.io", "password": PW}).json()["totp_secret"]; login(c, "a@x.io", s); c.secret = s; return c
+    c = mk(); assert c.post("/api/setup", json={"email": "a@x.io", "password": PW}).json()["email"] == "a@x.io"; login(c, "a@x.io"); return c
 
-# ---- TOTP ----
-def test_totp_rfc6238_vectors():
-    s = base64.b32encode(b"12345678901234567890").decode()
-    assert [C.totp_at(s, t, digits=8) for t in (59, 1111111109, 1234567890)] == ["94287082", "07081804", "89005924"]
 
 # ---- auth & access control ----
 def test_setup_closed_after_admin(adm): assert mk().post("/api/setup", json={"email": "b@x.io", "password": PW}).status_code == 404
@@ -29,8 +24,9 @@ def test_auth_required():
     assert mk().get("/api/alerts").status_code == 401
     assert mk().get("/api/session").json() == {"needed": False, "user": None}
 def test_session_state(adm): assert adm.get("/api/session").json()["user"]["email"] == "a@x.io"
-def test_mfa_required_and_generic_error():
-    r = mk().post("/api/login", json={"email": "a@x.io", "password": PW, "code": "000000"}); assert r.status_code == 401 and r.json()["detail"] == "Invalid credentials"
+def test_wrong_password_generic_error():
+    r = mk().post("/api/login", json={"email": "a@x.io", "password": PW + "x"}); assert r.status_code == 401 and r.json()["detail"] == "Invalid email or password"
+    r = mk().post("/api/login", json={"email": "nobody@x.io", "password": PW}); assert r.status_code == 401 and r.json()["detail"] == "Invalid email or password"
 def test_csrf_enforced(adm):
     h = dict(adm.headers); adm.headers.pop("X-CSRF")
     try: assert adm.post("/api/alerts/1/status", json={"status": "closed"}).status_code == 403
@@ -78,7 +74,7 @@ def test_timestamps_normalised():
 
 # ---- roles ----
 def test_viewer_cannot_upload_or_approve(adm):
-    r = adm.post("/api/users", json={"email": "v@x.io", "password": PW, "role": "viewer"}).json(); v = mk(); login(v, "v@x.io", r["totp_secret"])
+    r = adm.post("/api/users", json={"email": "v@x.io", "password": PW, "role": "viewer"}).json(); v = mk(); login(v, "v@x.io")
     assert up(v, "e.json", EVE).status_code == 403 and v.get("/api/alerts").status_code == 200
     assert v.post("/api/agent/ask", json={"question": "top attackers"}).status_code == 200
     assert v.post("/api/agent/triage").status_code == 403 and v.get("/api/users").status_code == 403
@@ -91,11 +87,12 @@ def test_user_admin(adm):
     assert adm.post("/api/users", json={"email": "s@x.io", "password": "short"}).status_code == 400
 
 # ---- response workflow ----
-def test_approval_needs_mfa_and_is_honest(adm):
+def test_approval_needs_password_and_is_honest(adm):
     aid = adm.get("/api/alerts").json()[0]["id"]; i = adm.post(f"/api/alerts/{aid}/propose", json={"type": "block_ip"}).json()["id"]
     assert adm.post(f"/api/alerts/{aid}/propose", json={"type": "block_ip"}).status_code == 400          # duplicate
-    assert adm.post(f"/api/actions/{i}/approve", json={"code": "123456"}).status_code == 401
-    assert adm.post(f"/api/actions/{i}/approve", json={"code": now_code(adm.secret)}).json()["state"] == "approved_not_executed"
+    assert adm.post(f"/api/actions/{i}/approve", json={"password": "wrong password!!"}).status_code == 401
+    assert adm.post(f"/api/actions/{i}/approve", json={}).status_code == 401
+    assert adm.post(f"/api/actions/{i}/approve", json={"password": PW}).json()["state"] == "approved_not_executed"
     assert adm.post(f"/api/actions/{i}/reject").status_code == 404
 def test_notes_assign_status(adm):
     aid = adm.get("/api/alerts").json()[0]["id"]
@@ -163,12 +160,12 @@ def test_bootstrap_from_env(tmp_path, monkeypatch):
     from app import main as M
     old = C.DATA; C.DATA = tmp_path; (tmp_path / "files").mkdir()
     try:
-        C.init(); secret = C.totp_secret()
+        C.init()
         monkeypatch.setenv("RB_ADMIN_EMAIL", "Boss@X.io"); monkeypatch.setenv("RB_ADMIN_PASSWORD", PW)
-        monkeypatch.setenv("RB_ADMIN_TOTP", secret); monkeypatch.setenv("RB_DEMO_DATA", "1")
+        monkeypatch.setenv("RB_DEMO_DATA", "1")
         M.bootstrap(); M.bootstrap()                                   # second call is a no-op
         c = mk(); assert c.get("/api/session").json() == {"needed": False, "user": None}
-        login(c, "boss@x.io", secret); assert c.get("/api/overview").json()["files"] == 5
+        login(c, "boss@x.io"); assert c.get("/api/overview").json()["files"] == 5
         assert len(c.get("/api/users").json()) == 1
     finally: C.DATA = old
 
@@ -178,21 +175,16 @@ def test_vercel_path_restored(adm):
     assert c.get("/api/index?__path=app.js").headers["content-type"].startswith("text/javascript")
     assert c.get("/api/index?__path=api/session").json()["needed"] is False
     assert adm.get("/api/index?__path=api/alerts&status=closed").status_code == 200
-    r = mk().post("/api/index?__path=api/login", json={"email": "a@x.io", "password": PW, "code": "000000"}); assert r.status_code == 401
+    r = mk().post("/api/index?__path=api/login", json={"email": "a@x.io", "password": "wrong password!!"}); assert r.status_code == 401
 
-def test_enrollment_includes_qr(adm):
-    r = adm.post("/api/users", json={"email": "q@x.io", "password": PW, "role": "viewer"}).json()
-    assert len(r["qr"]) == len(r["qr"][0]) >= 21 and set("".join(r["qr"])) <= {"0", "1"}
-    from app import qr
-    assert qr.rows(r["otpauth"]) == r["qr"]
 
 def test_signed_session_survives_another_instance(adm, monkeypatch):
     from app import main as M
     monkeypatch.setattr(M, "SKEY", b"k" * 32)
-    C.x("update users set last_code='' where email='a@x.io'")      # same 30 s window as the fixture's login: allow reuse in this test only
-    c = mk(); login(c, "a@x.io", adm.secret)
+    c = mk(); login(c, "a@x.io")
     assert "." in c.cookies.get("__Host-rb")                       # signed token, no server-side row needed
-    sqlite3.connect(C.DATA / "rb.db").execute("delete from sessions").connection.commit()   # another copy of the app has no session rows
+    db = sqlite3.connect(C.DATA / "rb.db"); saved = db.execute("select * from sessions").fetchall()
+    db.execute("delete from sessions"); db.commit()                # another copy of the app has no session rows
     assert c.get("/api/me").status_code == 200 and c.post("/api/agent/ask", json={"question": "summary"}).status_code == 200
     tok = c.cookies.get("__Host-rb"); bad = tok[:-3] + ("AAA" if not tok.endswith("AAA") else "BBB")
     assert mk().get("/api/me", headers={"cookie": f"__Host-rb={tok}"}).status_code == 200      # the genuine token works on a fresh client
@@ -202,6 +194,7 @@ def test_signed_session_survives_another_instance(adm, monkeypatch):
     assert mk().get("/api/me", headers={"cookie": f"__Host-rb={forged}"}).status_code == 401   # edited payload rejected
     monkeypatch.setattr(M, "SKEY", b"z" * 32)
     assert mk().get("/api/me", headers={"cookie": f"__Host-rb={tok}"}).status_code == 401      # different key rejects it
+    db.executemany("insert into sessions values(?,?,?,?,?)", saved); db.commit(); db.close()   # restore the fixture's session
 
 def test_serverless_without_settings_never_offers_setup(monkeypatch):
     from app import main as M
@@ -209,15 +202,23 @@ def test_serverless_without_settings_never_offers_setup(monkeypatch):
     c = mk(); st = c.get("/api/session").json()
     assert st["needed"] is False and "RB_ADMIN_EMAIL" in st["unconfigured"]
     assert c.post("/api/setup", json={"email": "z@x.io", "password": PW}).status_code == 503
-    assert c.post("/api/login", json={"email": "a@x.io", "password": PW, "code": "123456"}).status_code == 503
+    assert c.post("/api/login", json={"email": "a@x.io", "password": PW}).status_code == 503
 
-def test_bootstrap_resyncs_changed_key(tmp_path, monkeypatch):
+def test_bootstrap_resyncs_changed_password(tmp_path, monkeypatch):
     from app import main as M
     old = C.DATA; C.DATA = tmp_path; (tmp_path / "files").mkdir()
     try:
-        C.init(); s1, s2 = C.totp_secret(), C.totp_secret()
-        monkeypatch.setenv("RB_ADMIN_EMAIL", "boss@x.io"); monkeypatch.setenv("RB_ADMIN_PASSWORD", PW); monkeypatch.setenv("RB_ADMIN_TOTP", s1); M.bootstrap()
-        monkeypatch.setenv("RB_ADMIN_TOTP", s2); M.bootstrap()
-        assert C.q("select totp from users where email='boss@x.io'", one=True)["totp"] == s2
-        c = mk(); login(c, "boss@x.io", s2)
+        C.init()
+        monkeypatch.setenv("RB_ADMIN_EMAIL", "boss@x.io"); monkeypatch.setenv("RB_ADMIN_PASSWORD", PW); M.bootstrap()
+        monkeypatch.setenv("RB_ADMIN_PASSWORD", PW + " two"); M.bootstrap()
+        c = mk(); assert c.post("/api/login", json={"email": "boss@x.io", "password": PW}).status_code == 401
+        login(c, "boss@x.io", PW + " two")
+        monkeypatch.setenv("RB_ADMIN_PASSWORD", "short"); M.bootstrap()                 # too short: ignored, old password stays
+        login(mk(), "boss@x.io", PW + " two")
     finally: C.DATA = old
+
+def test_lockout_after_five_failures(adm):
+    assert adm.post("/api/users", json={"email": "lock@x.io", "password": PW, "role": "viewer"}).status_code == 200
+    for _ in range(5): assert mk().post("/api/login", json={"email": "lock@x.io", "password": "wrong password!!"}).status_code == 401
+    assert mk().post("/api/login", json={"email": "lock@x.io", "password": PW}).status_code == 401      # correct password refused while locked
+    assert next(u for u in adm.get("/api/users").json() if u["email"] == "lock@x.io")["locked"] is True

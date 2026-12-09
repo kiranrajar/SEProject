@@ -1,8 +1,8 @@
-"""RiskByte core: storage, TOTP, signed audit chain, log parsers and detection rules."""
-import os, re, io, csv, gzip, json, time, hmac, base64, sqlite3, hashlib, zipfile, secrets, threading, ipaddress
+"""RiskByte core: storage, signed audit chain, log parsers and detection rules."""
+import os, re, io, csv, gzip, json, time, base64, sqlite3, hashlib, zipfile, threading, ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote, unquote_plus
+from urllib.parse import unquote_plus
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 
@@ -56,18 +56,6 @@ def x(sql, a=()):
         c = conn()
         try: cur = c.execute(sql, a); c.commit(); return cur.lastrowid
         finally: c.close()
-
-# ---- TOTP (RFC 6238), no third-party dependency ----
-def totp_secret(): return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
-def totp_at(secret, t=None, step=30, digits=6):
-    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
-    d = hmac.new(key, int((time.time() if t is None else t) // step).to_bytes(8, "big"), hashlib.sha1).digest(); o = d[-1] & 15
-    return str((int.from_bytes(d[o:o + 4], "big") & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
-def totp_verify(secret, code, window=1):
-    now = time.time()
-    return any(hmac.compare_digest(totp_at(secret, now + k * 30), code) for k in range(-window, window + 1))
-def totp_uri(secret, email, issuer="RiskByte"):
-    return f"otpauth://totp/{quote(issuer)}:{quote(email)}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30"
 
 # ---- RSA key + signed, hash-chained audit log ----
 PSS = lambda: padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32)

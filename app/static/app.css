@@ -243,7 +243,6 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
 .modal{width:min(460px,100%);background:var(--deck);border:1px solid var(--rule2);border-radius:var(--r-lg);padding:22px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
 .modal h2{margin-bottom:6px}
 .modal .row{justify-content:flex-end;margin-top:6px}
-.otp{font:600 22px var(--mono);letter-spacing:.35em;text-align:center}
 .toasts{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;flex-direction:column;gap:8px}
 .toast{background:#0b1326;border:1px solid var(--rule2);border-left:3px solid var(--calm);border-radius:10px;padding:11px 14px;min-width:240px;max-width:380px;box-shadow:0 14px 40px rgba(0,0,0,.45)}
 .toast.bad{border-left-color:var(--s4)}
@@ -269,16 +268,6 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
 .auth-form h2{font-size:24px;margin-bottom:6px}
 .auth-form form>.btn.pri,.auth-form .box>div>.btn.pri{width:100%;margin-top:4px}
 .auth-form .lead{color:var(--mut);margin-bottom:24px}
-.qrwrap{display:flex;gap:16px;align-items:center;margin:4px 0 18px}
-.qrwrap .qr{flex:none;border-radius:10px;display:block}
-.qrwrap b{display:block;margin-bottom:4px}
-@media (max-width:520px){.qrwrap{flex-direction:column;align-items:flex-start}}
-.secret{font:600 17px var(--mono);letter-spacing:.08em;background:var(--well);border:1px solid var(--rule2);border-radius:var(--r-md);padding:12px 14px;word-break:break-all;margin:8px 0 12px}
-.codes{display:grid;grid-template-columns:1fr 1fr;gap:6px;font:14px var(--mono);margin:8px 0 18px}
-.codes span{background:var(--well);border:1px solid var(--rule);border-radius:6px;padding:6px 10px;text-align:center}
-.steps-auth{display:flex;gap:8px;margin-bottom:22px}
-.steps-auth i{height:3px;flex:1;border-radius:3px;background:var(--rule2)}
-.steps-auth i.on{background:var(--sig)}
 
 /* ---------- responsive ---------- */
 @media (max-width:1100px){.g-hero,.g-2,.g-split{grid-template-columns:1fr}.g-split.has-sel #detail{order:-1}.chain{grid-template-columns:repeat(6,minmax(0,1fr))}}

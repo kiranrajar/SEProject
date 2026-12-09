@@ -132,9 +132,9 @@ function configView(msg) {
     h('h2', {}, 'Finish setting up this deployment'),
     h('p', { class: 'lead' }, 'This copy of RiskByte runs on serverless hosting, where the database is temporary. The administrator account therefore comes from the hosting settings, so sign-in keeps working after restarts.'),
     h('ol', { class: 'steps' },
-      h('li', {}, 'On your computer, run: python scripts/new_totp_secret.py you@example.com, then scan the QR file it saves.'),
-      h('li', {}, 'In the hosting settings, add RB_ADMIN_EMAIL, RB_ADMIN_PASSWORD (12+ characters) and RB_ADMIN_TOTP (the printed key).'),
-      h('li', {}, 'Redeploy, then sign in with that email, password and the 6-digit code.')),
+      h('li', {}, 'In the hosting settings, add RB_ADMIN_EMAIL (your email) and RB_ADMIN_PASSWORD (12 or more characters).'),
+      h('li', {}, 'Optionally add RB_DEMO_DATA = 1 to load the sample incident automatically.'),
+      h('li', {}, 'Redeploy, then sign in with that email and password.')),
     h('p', { class: 'mut', css: { marginTop: '16px' } }, msg)));
 }
 function setupView() {
@@ -143,56 +143,26 @@ function setupView() {
     e.preventDefault(); err.replaceChildren();
     if (f.p.value !== f.p2.value) return err.append(errBox('The two passwords do not match.'));
     const b = f.querySelector('button'); busy(b, true, 'Creating…');
-    try { enrolled(await api('/setup', { method: 'POST', body: { email: f.e.value, password: f.p.value } }), true); }
+    try { await api('/setup', { method: 'POST', body: { email: f.e.value, password: f.p.value } }); toast('Administrator created. Sign in to continue.'); loginView(); }
     catch (x) { err.append(errBox(x.message)); busy(b, false); }
   } },
-    h('div', { class: 'steps-auth' }, h('i', { class: 'on' }), h('i'), h('i')),
-    h('h2', {}, 'Set up RiskByte'), h('p', { class: 'lead' }, 'Create the administrator account. Two-factor sign-in is required for everyone.'),
+    h('h2', {}, 'Set up RiskByte'), h('p', { class: 'lead' }, 'Create the administrator account. You can add teammates after signing in.'),
     h('label', { class: 'f', for: 'e' }, 'Work email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username' }),
     h('label', { class: 'f', for: 'p' }, 'Password, at least 12 characters'), h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
     h('label', { class: 'f', for: 'p2' }, 'Repeat password'), h('input', { id: 'p2', name: 'p2', type: 'password', required: true, autocomplete: 'new-password' }),
     err, btn('Create administrator', { type: 'submit', class: 'btn pri' }));
   authShell(f);
 }
-function secretBlock(r) {
-  const grouped = r.totp_secret.match(/.{1,4}/g).join(' ');
-  const dl = () => { const a = h('a', { href: URL.createObjectURL(new Blob([`RiskByte recovery codes for ${r.email}\nEach code works once.\n\n${r.recovery_codes.join('\n')}\n`], { type: 'text/plain' })), download: 'riskbyte-recovery-codes.txt' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
-  return h('div', {},
-    r.qr ? h('div', { class: 'qrwrap' }, qrCode(r.qr), h('div', {}, h('b', {}, 'Scan with your authenticator app'),
-      h('p', { class: 'mut' }, 'Open Google Authenticator, Microsoft Authenticator or similar, tap Add (+), choose Scan a QR code and point your camera here.'))) : null,
-    h('label', { class: 'f' }, r.qr ? 'Can\u2019t scan? Enter this key instead' : 'Add this key to your authenticator app'), h('div', { class: 'secret' }, grouped),
-    h('div', { class: 'row' },
-      btn('Copy key', { class: 'btn sm', onclick: () => navigator.clipboard.writeText(r.totp_secret).then(() => toast('Key copied'), () => toast('Copy failed: select the key and copy it manually', true)) }, 'copy'),
-      h('a', { class: 'btn sm ghost', href: r.otpauth }, 'Open in authenticator app')),
-    h('label', { class: 'f', css: { marginTop: '18px' } }, 'Recovery codes. They are shown once and each works one time.'),
-    h('div', { class: 'codes' }, r.recovery_codes.map(c => h('span', {}, c))),
-    btn('Download codes', { class: 'btn sm', onclick: dl }, 'download'));
-}
-function qrCode(rows) {
-  const n = rows.length, q = 4, size = n + q * 2;
-  let d = '';
-  rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') d += `M${x + q},${y + q}h1v1h-1z`; });
-  return s('svg', { class: 'qr', viewBox: `0 0 ${size} ${size}`, width: 196, height: 196, 'shape-rendering': 'crispEdges', role: 'img', 'aria-label': 'QR code for your authenticator app' },
-    s('rect', { width: size, height: size, fill: '#ffffff' }), s('path', { d, fill: '#000000' }));
-}
-function enrolled(r, first) {
-  authShell(h('div', {},
-    h('div', { class: 'steps-auth' }, h('i', { class: 'on' }), h('i', { class: 'on' }), h('i')),
-    h('h2', {}, 'Turn on two-factor sign-in'), h('p', { class: 'lead' }, 'Scan the QR code with your authenticator app to link it to this account, then save your recovery codes.'),
-    secretBlock(r), h('div', { css: { height: '20px' } }),
-    btn(first ? 'I saved them, continue to sign in' : 'Continue', { class: 'btn pri', onclick: loginView })));
-}
 function loginView() {
   const err = h('div');
   const f = h('form', { onsubmit: async e => {
     e.preventDefault(); err.replaceChildren(); const b = f.querySelector('button[type=submit]'); busy(b, true, 'Signing in…');
-    try { await api('/login', { method: 'POST', body: { email: f.e.value, password: f.p.value, code: f.c.value } }); await boot(); }
-    catch (x) { err.append(errBox(x.message === 'Invalid credentials' ? 'That email, password or code is not right. After 5 failed tries the account locks for 5 minutes.' : x.message)); busy(b, false); b.lastChild.textContent = 'Sign in'; }
+    try { await api('/login', { method: 'POST', body: { email: f.e.value, password: f.p.value } }); await boot(); }
+    catch (x) { err.append(errBox(x.message === 'Invalid email or password' ? 'That email or password is not right. After 5 failed tries the account locks for 5 minutes.' : x.message)); busy(b, false); b.lastChild.textContent = 'Sign in'; }
   } },
-    h('h2', {}, 'Sign in'), h('p', { class: 'lead' }, 'Use your email, password and the 6-digit code from your authenticator app.'),
+    h('h2', {}, 'Sign in'), h('p', { class: 'lead' }, 'Use your work email and password.'),
     h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username' }),
     h('label', { class: 'f', for: 'p' }, 'Password'), h('input', { id: 'p', name: 'p', type: 'password', required: true, autocomplete: 'current-password' }),
-    h('label', { class: 'f', for: 'c' }, 'Authenticator code or recovery code'), h('input', { id: 'c', name: 'c', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', class: 'otp', maxlength: 12 }),
     err, btn('Sign in', { type: 'submit', class: 'btn pri' }));
   authShell(f); setTimeout(() => f.e.focus(), 30);
 }
@@ -395,7 +365,7 @@ async function detail(box, id) {
         catch (x) { aiOut.replaceChildren(errBox(x.message)); } busy(b, false); b.lastChild.textContent = b.dataset.l; } }, 'agent')) : null, aiOut),
     d.playbook.length ? h('div', { class: 'sect' }, h('h3', {}, 'Recommended steps'), h('ol', { class: 'steps' }, d.playbook.map(t => h('li', {}, t)))) : null,
     h('div', { class: 'sect' }, h('h3', {}, 'Respond'),
-      h('p', { class: 'mut', css: { marginBottom: '12px', fontSize: '13px' } }, 'Proposals go to the Response queue. Each one needs a fresh MFA code to approve.'), resp, respOut,
+      h('p', { class: 'mut', css: { marginBottom: '12px', fontSize: '13px' } }, 'Proposals go to the Response queue. Approving one asks for your password again.'), resp, respOut,
       d.actions.length ? h('div', { class: 'stack', css: { gap: '6px', marginTop: '14px' } }, d.actions.map(x => h('div', { class: 'row', css: { fontSize: '13px' } },
         icon(x.type, 15), h('span', {}, `${ACT[x.type] || x.type} `, h('span', { class: 'mono' }, x.target)), h('span', { class: 'state-' + x.state }, x.state.replace(/_/g, ' ')),
         x.proposed_by === 'riskbyte-agent' ? h('span', { class: 'tag agent' }, 'proposed by agent') : h('span', { class: 'mut' }, 'by ' + x.proposed_by)))) : null),
@@ -504,14 +474,14 @@ async function pResponse(el, arg) {
   const all = await api('/actions'); const view = arg === 'history' ? 'history' : 'waiting';
   const rows = all.filter(a => view === 'waiting' ? a.state === 'proposed' : a.state !== 'proposed');
   const approve = a => {
-    const err = h('div'), code = h('input', { class: 'otp', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, placeholder: '000000', 'aria-label': '6-digit code' });
+    const err = h('div'), code = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your password', 'aria-label': 'Your password' });
     let close;
     const f = h('form', { onsubmit: async e => {
       e.preventDefault(); err.replaceChildren(); const b = f.querySelector('button[type=submit]'); b.disabled = true;
-      try { await api(`/actions/${a.id}/approve`, { method: 'POST', body: { code: code.value } }); close(); toast(`Approved: ${ACT[a.type].toLowerCase()} ${a.target}. Recorded in the audit trail; nothing was executed.`); render(); }
-      catch (x) { err.append(errBox(x.message === 'Fresh MFA code required' ? 'That code did not work. Wait for a new code, since each one can only be used once.' : x.message)); b.disabled = false; code.select(); }
+      try { await api(`/actions/${a.id}/approve`, { method: 'POST', body: { password: code.value }, quiet401: true }); close(); toast(`Approved: ${ACT[a.type].toLowerCase()} ${a.target}. Recorded in the audit trail; nothing was executed.`); render(); }
+      catch (x) { err.append(errBox(x.message === 'Password confirmation failed' ? 'That password is not right. Try again.' : x.message)); b.disabled = false; code.select(); }
     } },
-      h('p', { class: 'tx2', css: { marginBottom: '14px' } }, `${ACT[a.type]} `, h('span', { class: 'mono' }, a.target), ` for alert #${a.alert_id}. Enter a fresh code from your authenticator app to sign this decision.`),
+      h('p', { class: 'tx2', css: { marginBottom: '14px' } }, `${ACT[a.type]} `, h('span', { class: 'mono' }, a.target), ` for alert #${a.alert_id}. Re-enter your password to confirm this decision.`),
       code, err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Approve', { type: 'submit', class: 'btn pri' }, 'check')));
     close = modal('Approve response', f);
   };
@@ -585,9 +555,7 @@ async function pTeam(el) {
       e.preventDefault(); err.replaceChildren(); const b = f.querySelector('button[type=submit]'); b.disabled = true;
       try {
         const r = await api('/users', { method: 'POST', body: { email: f.e.value, password: f.p.value, role: f.r.value } });
-        close(); render(); let done;
-        done = modal(`Enrollment for ${r.email}`, h('div', {}, h('p', { class: 'tx2', css: { marginBottom: '10px' } }, 'Share this privately with your teammate. It is shown only once.'), secretBlock(r),
-          h('div', { class: 'row', css: { marginTop: '18px' } }, btn('Done', { class: 'btn pri', onclick: () => done() }))), { sticky: true });
+        close(); render(); toast(`Added ${r.email}. Share the temporary password with them privately.`);
       } catch (x) { err.append(errBox(x.message)); b.disabled = false; }
     } },
       h('label', { class: 'f' }, 'Email'), h('input', { name: 'e', type: 'email', required: true }),
@@ -597,13 +565,13 @@ async function pTeam(el) {
     close = modal('Add a teammate', f);
   };
   el.append(h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Team'), h('span', { class: 'spacer' }), btn('Add teammate', { class: 'btn pri', onclick: invite }, 'team')),
-    h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Email', 'Role', 'Recovery codes left', 'Status', ''].map(t => h('th', {}, t)))),
+    h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Email', 'Role', 'Status', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, users.map(u => {
         const self = u.email === me.email;
         const rs = h('select', { disabled: self, 'aria-label': 'Role for ' + u.email, css: { margin: 0, width: 'auto' }, onchange: async e => { try { await api(`/users/${u.id}/role`, { method: 'POST', body: { role: e.target.value } }); toast(`${u.email} is now ${e.target.value}`); } catch (x) { toast(x.message, true); render(); } } },
           ['admin', 'analyst', 'viewer'].map(r => h('option', { value: r }, r[0].toUpperCase() + r.slice(1))));
         rs.value = u.role;
-        return h('tr', {}, h('td', {}, u.email, self ? h('span', { class: 'mut' }, ' (you)') : null), h('td', {}, rs), h('td', {}, u.recovery_left),
+        return h('tr', {}, h('td', {}, u.email, self ? h('span', { class: 'mut' }, ' (you)') : null), h('td', {}, rs),
           h('td', {}, u.locked ? h('span', { class: 'err' }, 'Locked for 5 min') : h('span', { class: 'okm' }, 'Active')),
           h('td', {}, self ? null : btn('Remove', { class: 'btn sm danger', onclick: async () => { if (!(await confirmBox(`Remove ${u.email}?`, 'They will be signed out immediately and can no longer sign in.', 'Remove'))) return; try { await api('/users/' + u.id, { method: 'DELETE' }); toast(`Removed ${u.email}`); render(); } catch (x) { toast(x.message, true); } } })));
       })))));

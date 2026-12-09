@@ -2,4 +2,3 @@ data/
 __pycache__/
 *.pem
 .env
-riskbyte-authenticator-qr.svg

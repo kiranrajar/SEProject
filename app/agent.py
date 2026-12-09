@@ -194,7 +194,7 @@ def ask(question, actor):
         return {"answer": f"{len(rows)} open high or critical alert{'s' if len(rows) != 1 else ''}." if rows else "No open high or critical alerts.", "table": _alert_rows(rows) if rows else None, "engine": "agent"}
     if any(w in ql for w in ("pending", "approve", "approval", "action", "response queue")):
         rows = q("select * from actions where state='proposed' order by id desc limit 20")
-        return {"answer": f"{len(rows)} action{'s' if len(rows) != 1 else ''} waiting for approval. Approving needs a fresh MFA code." if rows else "No actions are waiting for approval.", "engine": "agent",
+        return {"answer": f"{len(rows)} action{'s' if len(rows) != 1 else ''} waiting for approval. Approving needs your password again." if rows else "No actions are waiting for approval.", "engine": "agent",
                 "table": {"cols": ["#", "Action", "Target", "Alert", "Proposed by"], "rows": [[r["id"], r["type"].replace("_", " "), r["target"], f"#{r['alert_id']}", r["proposed_by"]] for r in rows]} if rows else None}
     if any(w in ql for w in ("mitre", "tactic", "technique", "kill chain", "att&ck")):
         rows = q("select mitre, count(*) n from alerts where mitre!='' group by mitre order by n desc")
@@ -204,7 +204,7 @@ def ask(question, actor):
     if any(w in ql for w in ("detect", "rules", "what can you", "help", "capab")):
         return {"answer": "I watch for brute force and password spraying, logins that succeed after many failures, SQL injection, Log4Shell, path traversal, command injection, XSS, "
                           "scanner tools, content discovery, port scans, failed sudo, new local accounts, encoded PowerShell, cleared security logs, IDS alerts, Zeek notices, and matches against your watchlist. "
-                          "I score each alert, explain it with evidence, and propose a first response for the riskiest ones. A person always approves responses with MFA.", "engine": "agent"}
+                          "I score each alert, explain it with evidence, and propose a first response for the riskiest ones. A person always approves responses, confirming with their password.", "engine": "agent"}
     if any(w in ql for w in ("summar", "happen", "brief", "status", "overview", "posture", "going on", "report")):
         p = posture(); total = q("select count(*) n from events", one=True)["n"]
         return {"answer": p["headline"].rstrip(".") + f". {total} events analysed so far.", "steps": p["points"], "alerts": p["top"], "engine": "agent"}
