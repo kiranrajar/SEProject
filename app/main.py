@@ -1,5 +1,5 @@
 """RiskByte HTTP API (Starlette) and static UI."""
-import os, re, json, time, uuid, hmac, hashlib, secrets, inspect, logging, urllib.request
+import os, re, json, time, uuid, hmac, base64, hashlib, secrets, inspect, logging, urllib.request
 from pathlib import Path
 from argon2 import PasswordHasher
 from starlette.applications import Starlette
@@ -22,16 +22,41 @@ IDLE, ABS, MAXUP = 1800, 8 * 3600, 25 * 1024 * 1024
 LV = {"viewer": 1, "analyst": 2, "admin": 3}
 EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}$")
 log = logging.getLogger("riskbyte"); sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+# Serverless hosts (Vercel) run several short-lived copies of the app, each with its own temporary database.
+# There the admin must come from environment variables and sessions must be signed cookies that any copy can verify.
+SERVERLESS = bool(os.environ.get("VERCEL"))
+_ENV = {k: os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_ADMIN_TOTP", "RB_SESSION_KEY")}
+ENV_ADMIN = bool(_ENV["RB_ADMIN_EMAIL"] and _ENV["RB_ADMIN_PASSWORD"] and _ENV["RB_ADMIN_TOTP"])
+SKEY = hashlib.sha256(("riskbyte-session|" + (_ENV["RB_SESSION_KEY"] or _ENV["RB_ADMIN_TOTP"] + "|" + _ENV["RB_ADMIN_PASSWORD"])).encode()).digest() if (ENV_ADMIN or _ENV["RB_SESSION_KEY"]) else None
+UNCONFIGURED = "This deployment is not configured. Set RB_ADMIN_EMAIL, RB_ADMIN_PASSWORD and RB_ADMIN_TOTP in the hosting settings, then redeploy."
+b64e = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+b64d = lambda t: base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
 ROUTES = []
 
 # ---------- plumbing ----------
+def sign_session(email, created, last, csrf):
+    body = b64e(json.dumps({"e": email, "c": created, "l": last, "x": csrf}, separators=(",", ":")).encode())
+    return body + "." + b64e(hmac.new(SKEY, body.encode(), hashlib.sha256).digest())
+def read_signed(t):
+    try:
+        body, mac = t.split(".", 1)
+        if not hmac.compare_digest(mac, b64e(hmac.new(SKEY, body.encode(), hashlib.sha256).digest())): return None
+        d = json.loads(b64d(body)); u = q("select id, email, role from users where email=?", (d["e"],), one=True)
+        return {"id": None, "user_id": u["id"], "email": u["email"], "role": u["role"], "created": d["c"], "last": d["l"], "csrf": d["x"], "signed": True} if u else None
+    except Exception: return None
+def set_session_cookie(resp, tok): resp.set_cookie(COOKIE, tok, httponly=True, secure=not DEV, samesite="strict", path="/", max_age=ABS)
+
 def session(request, role):
     t = request.cookies.get(COOKIE); now = time.time()
-    s = q("select s.*, u.email, u.role from sessions s join users u on u.id=s.user_id where s.id=?", (sha(t),), one=True) if t else None
+    if t and SKEY and "." in t: s = read_signed(t)
+    else: s = q("select s.*, u.email, u.role from sessions s join users u on u.id=s.user_id where s.id=?", (sha(t),), one=True) if t else None
     if not s or now - s["last"] > IDLE or now - s["created"] > ABS: raise HTTPException(401, "Not signed in")
     if request.method not in ("GET", "HEAD") and not hmac.compare_digest(request.headers.get("x-csrf", ""), s["csrf"]): raise HTTPException(403, "CSRF check failed")
     if LV.get(s["role"], 0) < LV[role]: raise HTTPException(403, "Your role does not allow this")
-    x("update sessions set last=? where id=?", (now, s["id"])); return dict(s)
+    s = dict(s)
+    if s.get("signed"): s["reissue"] = now - s["last"] > 60                # sliding idle timeout: refresh the cookie
+    else: x("update sessions set last=? where id=?", (now, s["id"]))
+    return s
 
 def api(path, methods=("GET",), role=None):
     """Register a JSON endpoint. fn(request, session, body) may be sync (runs in a thread) or async."""
@@ -44,7 +69,9 @@ def api(path, methods=("GET",), role=None):
                 if not isinstance(body, dict): raise HTTPException(400, "Request body must be a JSON object")
             s = await run_in_threadpool(session, request, role) if role else None
             r = await fn(request, s, body) if inspect.iscoroutinefunction(fn) else await run_in_threadpool(fn, request, s, body)
-            return r if isinstance(r, Response) else JSONResponse(r)
+            r = r if isinstance(r, Response) else JSONResponse(r)
+            if s and s.get("reissue") and path != "/logout": set_session_cookie(r, sign_session(s["email"], s["created"], time.time(), s["csrf"]))
+            return r
         ROUTES.append(Route("/api" + path, endpoint, methods=list(methods))); return fn
     return deco
 
@@ -85,15 +112,17 @@ def check_code(u, code, col):
 @api("/health")
 def health(r, s, b): return {"status": "ok"}
 @api("/setup")
-def setup_needed(r, s, b): return {"needed": q("select 1 from users limit 1", one=True) is None}
+def setup_needed(r, s, b): return {"needed": (not (SERVERLESS and not ENV_ADMIN)) and q("select 1 from users limit 1", one=True) is None}
 @api("/setup", ["POST"])
 def setup(r, s, b):
+    if SERVERLESS and not ENV_ADMIN: raise HTTPException(503, UNCONFIGURED)     # never offer a public setup page on serverless
     with C.LOCK:
         if q("select 1 from users limit 1", one=True): raise HTTPException(404, "Not found")
         C.key(); res = enroll(field(b, "email"), field(b, "password", 256), "admin")
     audit("system", "setup", "admin created"); return res
 @api("/login", ["POST"])
 def login(r, s, b):
+    if SERVERLESS and not ENV_ADMIN: raise HTTPException(503, UNCONFIGURED)
     email, pw, code = field(b, "email", required=False).lower(), field(b, "password", 256, False), field(b, "code", 40, False)
     u = q("select * from users where email=?", (email,), one=True); ok = False
     if u and u["locked"] < time.time():
@@ -104,14 +133,18 @@ def login(r, s, b):
         if u and u["locked"] < time.time():
             f = u["fails"] + 1; x("update users set fails=?, locked=? where id=?", (0 if f >= 5 else f, time.time() + 300 if f >= 5 else 0, u["id"]))
         audit(email[:80] or "unknown", "login_failed"); raise HTTPException(401, "Invalid credentials")
-    tok = secrets.token_urlsafe(32); x("update users set fails=0 where id=?", (u["id"],))
-    x("insert into sessions values(?,?,?,?,?)", (sha(tok), u["id"], time.time(), time.time(), secrets.token_urlsafe(24)))
-    x("delete from sessions where last < ?", (time.time() - ABS,))
-    resp = JSONResponse({"ok": True}); resp.set_cookie(COOKIE, tok, httponly=True, secure=not DEV, samesite="strict", path="/", max_age=ABS)
+    x("update users set fails=0 where id=?", (u["id"],)); now = time.time()
+    if SKEY: tok = sign_session(u["email"], now, now, secrets.token_urlsafe(24))   # valid on every copy of the app
+    else:
+        tok = secrets.token_urlsafe(32)
+        x("insert into sessions values(?,?,?,?,?)", (sha(tok), u["id"], now, now, secrets.token_urlsafe(24)))
+        x("delete from sessions where last < ?", (now - ABS,))
+    resp = JSONResponse({"ok": True}); set_session_cookie(resp, tok)
     audit(u["email"], "login"); return resp
 @api("/session")
 def session_state(r, s, b):
     """Boot check that never 401s: is setup needed, and who (if anyone) is signed in."""
+    if SERVERLESS and not ENV_ADMIN: return {"needed": False, "user": None, "unconfigured": UNCONFIGURED}
     if q("select 1 from users limit 1", one=True) is None: return {"needed": True, "user": None}
     try: u = session(r, "viewer")
     except HTTPException: return {"needed": False, "user": None}
@@ -120,7 +153,8 @@ def session_state(r, s, b):
 def me(r, s, b): return {"email": s["email"], "role": s["role"], "csrf": s["csrf"]}
 @api("/logout", ["POST"], role="viewer")
 def logout(r, s, b):
-    x("delete from sessions where id=?", (s["id"],)); audit(s["email"], "logout")
+    if not s.get("signed"): x("delete from sessions where id=?", (s["id"],))
+    audit(s["email"], "logout")
     resp = JSONResponse({"ok": True}); resp.delete_cookie(COOKIE, path="/", secure=not DEV, httponly=True, samesite="strict"); return resp
 
 # ---------- users ----------
@@ -347,6 +381,14 @@ def bootstrap():
     try: C.totp_at(secret)
     except Exception: log.error("RB_ADMIN_TOTP is not valid base32; admin not created"); return
     with C.LOCK:
+        u = q("select * from users where email=?", (email.lower(),), one=True)
+        if u:                                                     # keep the env admin in step with the settings
+            ok = False
+            try: ok = PH.verify(u["pw"], pw)
+            except Exception: pass
+            if u["totp"] != secret or not ok or u["role"] != "admin":
+                x("update users set totp=?, pw=?, role='admin', fails=0, locked=0 where id=?", (secret, PH.hash(pw), u["id"]))
+            return
         if q("select 1 from users limit 1", one=True): return
         x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email.lower(), PH.hash(pw), secret, "admin", "[]", time.time()))
     audit("system", "setup", "admin created from environment")

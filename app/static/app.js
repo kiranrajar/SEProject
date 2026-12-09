@@ -108,6 +108,7 @@ async function boot() {
   clearInterval(pollT);
   try {
     const st = await api('/session');
+    if (st.unconfigured) return configView(st.unconfigured);
     if (st.needed) return setupView();
     if (!st.user) { me = null; return loginView(); }
     me = st.user;
@@ -125,6 +126,16 @@ function authShell(content) {
         h('div', { class: 'chain', 'aria-hidden': 'true' }, TACTICS.slice(0, 8).map((t, i) => h('div', { class: 'cell' + (lit[i] ? ' lit c' + lit[i] : '') }, h('span', { class: 'nm' }, t))))),
       h('p', { class: 'mut' }, 'Self-hosted. No cloud APIs, no tracking, no external fonts.')),
     h('main', { class: 'auth-form' }, h('div', { class: 'box' }, content))));
+}
+function configView(msg) {
+  authShell(h('div', {},
+    h('h2', {}, 'Finish setting up this deployment'),
+    h('p', { class: 'lead' }, 'This copy of RiskByte runs on serverless hosting, where the database is temporary. The administrator account therefore comes from the hosting settings, so sign-in keeps working after restarts.'),
+    h('ol', { class: 'steps' },
+      h('li', {}, 'On your computer, run: python scripts/new_totp_secret.py you@example.com, then scan the QR file it saves.'),
+      h('li', {}, 'In the hosting settings, add RB_ADMIN_EMAIL, RB_ADMIN_PASSWORD (12+ characters) and RB_ADMIN_TOTP (the printed key).'),
+      h('li', {}, 'Redeploy, then sign in with that email, password and the 6-digit code.')),
+    h('p', { class: 'mut', css: { marginTop: '16px' } }, msg)));
 }
 function setupView() {
   const err = h('div');

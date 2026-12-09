@@ -185,3 +185,39 @@ def test_enrollment_includes_qr(adm):
     assert len(r["qr"]) == len(r["qr"][0]) >= 21 and set("".join(r["qr"])) <= {"0", "1"}
     from app import qr
     assert qr.rows(r["otpauth"]) == r["qr"]
+
+def test_signed_session_survives_another_instance(adm, monkeypatch):
+    from app import main as M
+    monkeypatch.setattr(M, "SKEY", b"k" * 32)
+    C.x("update users set last_code='' where email='a@x.io'")      # same 30 s window as the fixture's login: allow reuse in this test only
+    c = mk(); login(c, "a@x.io", adm.secret)
+    assert "." in c.cookies.get("__Host-rb")                       # signed token, no server-side row needed
+    sqlite3.connect(C.DATA / "rb.db").execute("delete from sessions").connection.commit()   # another copy of the app has no session rows
+    assert c.get("/api/me").status_code == 200 and c.post("/api/agent/ask", json={"question": "summary"}).status_code == 200
+    tok = c.cookies.get("__Host-rb"); bad = tok[:-3] + ("AAA" if not tok.endswith("AAA") else "BBB")
+    assert mk().get("/api/me", headers={"cookie": f"__Host-rb={tok}"}).status_code == 200      # the genuine token works on a fresh client
+    assert mk().get("/api/me", headers={"cookie": f"__Host-rb={bad}"}).status_code == 401      # tampered signature rejected
+    body = json.loads(base64.urlsafe_b64decode(tok.split(".")[0] + "==")); body["e"] = "v@x.io"
+    forged = base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=") + "." + tok.split(".")[1]
+    assert mk().get("/api/me", headers={"cookie": f"__Host-rb={forged}"}).status_code == 401   # edited payload rejected
+    monkeypatch.setattr(M, "SKEY", b"z" * 32)
+    assert mk().get("/api/me", headers={"cookie": f"__Host-rb={tok}"}).status_code == 401      # different key rejects it
+
+def test_serverless_without_settings_never_offers_setup(monkeypatch):
+    from app import main as M
+    monkeypatch.setattr(M, "SERVERLESS", True); monkeypatch.setattr(M, "ENV_ADMIN", False)
+    c = mk(); st = c.get("/api/session").json()
+    assert st["needed"] is False and "RB_ADMIN_EMAIL" in st["unconfigured"]
+    assert c.post("/api/setup", json={"email": "z@x.io", "password": PW}).status_code == 503
+    assert c.post("/api/login", json={"email": "a@x.io", "password": PW, "code": "123456"}).status_code == 503
+
+def test_bootstrap_resyncs_changed_key(tmp_path, monkeypatch):
+    from app import main as M
+    old = C.DATA; C.DATA = tmp_path; (tmp_path / "files").mkdir()
+    try:
+        C.init(); s1, s2 = C.totp_secret(), C.totp_secret()
+        monkeypatch.setenv("RB_ADMIN_EMAIL", "boss@x.io"); monkeypatch.setenv("RB_ADMIN_PASSWORD", PW); monkeypatch.setenv("RB_ADMIN_TOTP", s1); M.bootstrap()
+        monkeypatch.setenv("RB_ADMIN_TOTP", s2); M.bootstrap()
+        assert C.q("select totp from users where email='boss@x.io'", one=True)["totp"] == s2
+        c = mk(); login(c, "boss@x.io", s2)
+    finally: C.DATA = old
