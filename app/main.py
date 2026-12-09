@@ -1,5 +1,5 @@
 """RiskByte HTTP API (Starlette) and static UI."""
-import os, re, json, time, uuid, hmac, base64, hashlib, secrets, inspect, logging, urllib.request
+import os, re, json, time, uuid, hmac, hashlib, secrets, inspect, logging, urllib.request
 from pathlib import Path
 from argon2 import PasswordHasher
 from starlette.applications import Starlette
@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
-from . import core as C, agent as A, samples
+from . import core as C, agent as A, db
 from .core import q, x, audit
 
 C.init()
@@ -20,43 +20,28 @@ DEV = os.environ.get("RB_INSECURE_DEV") == "1"          # plain-http local testi
 COOKIE = "rb" if DEV else "__Host-rb"
 IDLE, ABS, MAXUP = 1800, 8 * 3600, 25 * 1024 * 1024
 LV = {"viewer": 1, "analyst": 2, "admin": 3}
-EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}$")
+EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 log = logging.getLogger("riskbyte"); sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
-# Serverless hosts (Vercel) run several short-lived copies of the app, each with its own temporary database.
-# There the admin must come from environment variables and sessions must be signed cookies that any copy can verify.
+# Serverless hosts (Vercel) run several short-lived copies of the app with temporary disks, so accounts need a shared database.
 SERVERLESS = bool(os.environ.get("VERCEL"))
-_ENV = {k: os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD", "RB_SESSION_KEY")}
-ENV_ADMIN = bool(_ENV["RB_ADMIN_EMAIL"] and _ENV["RB_ADMIN_PASSWORD"])
-SKEY = hashlib.sha256(("riskbyte-session|" + (_ENV["RB_SESSION_KEY"] or _ENV["RB_ADMIN_EMAIL"].lower() + "|" + _ENV["RB_ADMIN_PASSWORD"])).encode()).digest() if (ENV_ADMIN or _ENV["RB_SESSION_KEY"]) else None
-UNCONFIGURED = "This deployment is not configured. Set RB_ADMIN_EMAIL and RB_ADMIN_PASSWORD in the hosting settings, then redeploy."
-b64e = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
-b64d = lambda t: base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
+UNCONFIGURED = "This deployment has no database yet. Connect a Postgres database (for example Neon, from the project's Storage tab), then redeploy."
+SIGNUP_OPEN = os.environ.get("RB_SIGNUP", "open").lower() != "closed"     # RB_SIGNUP=closed: only the first account can sign up
 ROUTES = []
 
+def need_db():
+    if SERVERLESS and not db.PG: raise HTTPException(503, UNCONFIGURED)
+
 # ---------- plumbing ----------
-def sign_session(email, created, last, csrf):
-    body = b64e(json.dumps({"e": email, "c": created, "l": last, "x": csrf}, separators=(",", ":")).encode())
-    return body + "." + b64e(hmac.new(SKEY, body.encode(), hashlib.sha256).digest())
-def read_signed(t):
-    try:
-        body, mac = t.split(".", 1)
-        if not hmac.compare_digest(mac, b64e(hmac.new(SKEY, body.encode(), hashlib.sha256).digest())): return None
-        d = json.loads(b64d(body)); u = q("select id, email, role from users where email=?", (d["e"],), one=True)
-        return {"id": None, "user_id": u["id"], "email": u["email"], "role": u["role"], "created": d["c"], "last": d["l"], "csrf": d["x"], "signed": True} if u else None
-    except Exception: return None
 def set_session_cookie(resp, tok): resp.set_cookie(COOKIE, tok, httponly=True, secure=not DEV, samesite="strict", path="/", max_age=ABS)
 
 def session(request, role):
     t = request.cookies.get(COOKIE); now = time.time()
-    if t and SKEY and "." in t: s = read_signed(t)
-    else: s = q("select s.*, u.email, u.role from sessions s join users u on u.id=s.user_id where s.id=?", (sha(t),), one=True) if t else None
+    s = q("select s.*, u.email, u.role, u.name from sessions s join users u on u.id=s.user_id where s.id=?", (sha(t),), one=True) if t else None
     if not s or now - s["last"] > IDLE or now - s["created"] > ABS: raise HTTPException(401, "Not signed in")
     if request.method not in ("GET", "HEAD") and not hmac.compare_digest(request.headers.get("x-csrf", ""), s["csrf"]): raise HTTPException(403, "CSRF check failed")
     if LV.get(s["role"], 0) < LV[role]: raise HTTPException(403, "Your role does not allow this")
-    s = dict(s)
-    if s.get("signed"): s["reissue"] = now - s["last"] > 60                # sliding idle timeout: refresh the cookie
-    else: x("update sessions set last=? where id=?", (now, s["id"]))
-    return s
+    if now - s["last"] > 30: x("update sessions set last=? where id=?", (now, s["id"]))     # sliding idle timeout, without a write on every request
+    return dict(s)
 
 def api(path, methods=("GET",), role=None):
     """Register a JSON endpoint. fn(request, session, body) may be sync (runs in a thread) or async."""
@@ -69,9 +54,7 @@ def api(path, methods=("GET",), role=None):
                 if not isinstance(body, dict): raise HTTPException(400, "Request body must be a JSON object")
             s = await run_in_threadpool(session, request, role) if role else None
             r = await fn(request, s, body) if inspect.iscoroutinefunction(fn) else await run_in_threadpool(fn, request, s, body)
-            r = r if isinstance(r, Response) else JSONResponse(r)
-            if s and s.get("reissue") and path != "/logout": set_session_cookie(r, sign_session(s["email"], s["created"], time.time(), s["csrf"]))
-            return r
+            return r if isinstance(r, Response) else JSONResponse(r)
         ROUTES.append(Route("/api" + path, endpoint, methods=list(methods))); return fn
     return deco
 
@@ -87,34 +70,54 @@ def get_alert(aid):
     if not a: raise HTTPException(404, "Alert not found")
     return a
 
-# ---------- auth ----------
-def enroll(email, password, role):
+# ---------- accounts ----------
+def check_new_password(pw):
+    if len(pw) < 12: raise HTTPException(400, "Password must be at least 12 characters")
+    if len(pw) > 256: raise HTTPException(400, "Password is too long")
+def clean_name(n):
+    n = " ".join((n or "").split())[:80]
+    if not n: raise HTTPException(400, "Enter your name")
+    return n
+def enroll(t, email, password, role, name):
     email = email.lower()
     if not EMAIL.match(email): raise HTTPException(400, "Enter a valid email address")
-    if len(password) < 12: raise HTTPException(400, "Password must be at least 12 characters")
-    if len(password) > 256: raise HTTPException(400, "Password is too long")
-    try: x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email, PH.hash(password), "", role, "[]", time.time()))
-    except Exception: raise HTTPException(400, "A user with that email already exists")
-    return {"email": email, "role": role}
+    check_new_password(password)
+    if t.q("select 1 from users where email=?", (email,), one=True): raise HTTPException(400, "An account with that email already exists. Sign in instead.")
+    t.x("insert into users(email,pw,totp,role,recovery,created,name) values(?,?,?,?,?,?,?)", (email, PH.hash(password), "", role, "[]", time.time(), name))
+    return {"email": email, "role": role, "name": name}
 
 def password_ok(u, pw):
     try: return bool(u) and PH.verify(u["pw"], pw or "")
     except Exception: return False
 
+def start_session(u):
+    tok, now = secrets.token_urlsafe(32), time.time()
+    x("insert into sessions values(?,?,?,?,?)", (sha(tok), u["id"], now, now, secrets.token_urlsafe(24)))
+    x("delete from sessions where last < ?", (now - ABS,))
+    resp = JSONResponse({"ok": True}); set_session_cookie(resp, tok); return resp
+
 @api("/health")
-def health(r, s, b): return {"status": "ok"}
-@api("/setup")
-def setup_needed(r, s, b): return {"needed": (not (SERVERLESS and not ENV_ADMIN)) and q("select 1 from users limit 1", one=True) is None}
-@api("/setup", ["POST"])
-def setup(r, s, b):
-    if SERVERLESS and not ENV_ADMIN: raise HTTPException(503, UNCONFIGURED)     # never offer a public setup page on serverless
-    with C.LOCK:
-        if q("select 1 from users limit 1", one=True): raise HTTPException(404, "Not found")
-        C.key(); res = enroll(field(b, "email"), field(b, "password", 256), "admin")
-    audit("system", "setup", "admin created"); return res
+def health(r, s, b):
+    try: q("select 1 as ok", one=True); dbok = True
+    except Exception: dbok = False
+    return {"status": "ok" if dbok and not (SERVERLESS and not db.PG) else "degraded", "database": db.kind(), "database_ok": dbok}
+
+@api("/signup", ["POST"])
+def signup(r, s, b):
+    """Create an account. The very first account becomes the administrator; later accounts start as viewers."""
+    need_db()
+    name, email, pw = clean_name(field(b, "name", 80)), field(b, "email"), field(b, "password", 256)
+    with db.tx() as t:
+        t.lock(424204)                                                   # two first sign-ups must not both become admin
+        first = t.q("select 1 from users limit 1", one=True) is None
+        if not first and not SIGNUP_OPEN: raise HTTPException(403, "Sign-up is closed. Ask an administrator to add you.")
+        res = enroll(t, email, pw, "admin" if first else "viewer", name)
+    audit(res["email"], "signup", f"role={res['role']}")
+    return {**res, "first": first}
+
 @api("/login", ["POST"])
 def login(r, s, b):
-    if SERVERLESS and not ENV_ADMIN: raise HTTPException(503, UNCONFIGURED)
+    need_db()
     email, pw = field(b, "email", required=False).lower(), field(b, "password", 256, False)
     u = q("select * from users where email=?", (email,), one=True); ok = False
     if u and u["locked"] < time.time(): ok = password_ok(u, pw)
@@ -122,41 +125,49 @@ def login(r, s, b):
     if not ok:
         if u and u["locked"] < time.time():
             f = u["fails"] + 1; x("update users set fails=?, locked=? where id=?", (0 if f >= 5 else f, time.time() + 300 if f >= 5 else 0, u["id"]))
-        audit(email[:80] or "unknown", "login_failed"); raise HTTPException(401, "Invalid email or password")
-    x("update users set fails=0 where id=?", (u["id"],)); now = time.time()
-    if SKEY: tok = sign_session(u["email"], now, now, secrets.token_urlsafe(24))   # valid on every copy of the app
-    else:
-        tok = secrets.token_urlsafe(32)
-        x("insert into sessions values(?,?,?,?,?)", (sha(tok), u["id"], now, now, secrets.token_urlsafe(24)))
-        x("delete from sessions where last < ?", (now - ABS,))
-    resp = JSONResponse({"ok": True}); set_session_cookie(resp, tok)
-    audit(u["email"], "login"); return resp
+        audit(email[:80] or "unknown", "login_failed")
+        if u and u["locked"] >= time.time(): raise HTTPException(401, "Too many attempts. This account is locked for 5 minutes.")
+        raise HTTPException(401, "Invalid email or password")
+    x("update users set fails=0 where id=?", (u["id"],))
+    resp = start_session(u); audit(u["email"], "login"); return resp
+
 @api("/session")
 def session_state(r, s, b):
-    """Boot check that never 401s: is setup needed, and who (if anyone) is signed in."""
-    if SERVERLESS and not ENV_ADMIN: return {"needed": False, "user": None, "unconfigured": UNCONFIGURED}
-    if q("select 1 from users limit 1", one=True) is None: return {"needed": True, "user": None}
+    """Boot check that never 401s: who (if anyone) is signed in, and whether this would be the first account."""
+    if SERVERLESS and not db.PG: return {"user": None, "unconfigured": UNCONFIGURED}
+    first = q("select 1 from users limit 1", one=True) is None
     try: u = session(r, "viewer")
-    except HTTPException: return {"needed": False, "user": None}
-    return {"needed": False, "user": {"email": u["email"], "role": u["role"], "csrf": u["csrf"]}}
+    except HTTPException: return {"user": None, "first": first, "signup": first or SIGNUP_OPEN}
+    return {"user": {"email": u["email"], "name": u["name"] or u["email"].split("@")[0], "role": u["role"], "csrf": u["csrf"]}, "first": False, "signup": SIGNUP_OPEN}
 @api("/me", role="viewer")
-def me(r, s, b): return {"email": s["email"], "role": s["role"], "csrf": s["csrf"]}
+def me(r, s, b): return {"email": s["email"], "name": s["name"] or s["email"].split("@")[0], "role": s["role"], "csrf": s["csrf"]}
+@api("/account/password", ["POST"], role="viewer")
+def change_password(r, s, b):
+    u = q("select * from users where email=?", (s["email"],), one=True)
+    if not password_ok(u, field(b, "current", 256, False)):
+        audit(s["email"], "password_change_failed"); raise HTTPException(400, "Your current password is not right")
+    new = field(b, "new", 256, False); check_new_password(new)
+    if new == field(b, "current", 256, False): raise HTTPException(400, "Choose a password you have not used here")
+    x("update users set pw=? where id=?", (PH.hash(new), u["id"]))
+    x("delete from sessions where user_id=? and id!=?", (u["id"], s["id"]))       # sign out every other device
+    audit(s["email"], "password_changed"); return {"ok": True}
 @api("/logout", ["POST"], role="viewer")
 def logout(r, s, b):
-    if not s.get("signed"): x("delete from sessions where id=?", (s["id"],))
-    audit(s["email"], "logout")
+    x("delete from sessions where id=?", (s["id"],)); audit(s["email"], "logout")
     resp = JSONResponse({"ok": True}); resp.delete_cookie(COOKIE, path="/", secure=not DEV, httponly=True, samesite="strict"); return resp
 
 # ---------- users ----------
 @api("/users", role="admin")
 def users(r, s, b):
-    return [{"id": u["id"], "email": u["email"], "role": u["role"], "locked": u["locked"] > time.time(), "created": u["created"]}
+    return [{"id": u["id"], "email": u["email"], "name": u["name"] or "", "role": u["role"], "locked": u["locked"] > time.time(), "created": u["created"]}
             for u in q("select * from users order by id")]
 @api("/users", ["POST"], role="admin")
 def new_user(r, s, b):
     role = field(b, "role", 20, False) or "analyst"
     if role not in LV: raise HTTPException(400, "Role must be admin, analyst or viewer")
-    res = enroll(field(b, "email"), field(b, "password", 256), role); audit(s["email"], "user_created", f"{res['email']} as {role}"); return res
+    name = clean_name(field(b, "name", 80, False) or field(b, "email").split("@")[0])
+    with db.tx() as t: res = enroll(t, field(b, "email"), field(b, "password", 256), role, name)
+    audit(s["email"], "user_created", f"{res['email']} as {role}"); return res
 @api("/users/{id:int}/role", ["POST"], role="admin")
 def set_role(r, s, b):
     role = field(b, "role", 20); u = q("select * from users where id=?", (pid(r),), one=True)
@@ -203,18 +214,6 @@ async def upload(r, s, b):
         info.update(file_id=fid, sha256=digest, alerts_created=new, alerts_touched=touched, actions_proposed=prop); return info
     return await run_in_threadpool(work)
 
-def load_samples(who):
-    for v, k, note in samples.WATCHLIST:
-        if not q("select 1 from iocs where value=?", (v,), one=True):
-            x("insert into iocs(value,kind,note,added_by,ts) values(?,?,?,?,?)", (v, k, note, who, time.time()))
-    tot = {"files": 0, "events": 0, "alerts_created": 0, "actions_proposed": 0}
-    for name, text in samples.build():
-        fm, evs, bad = C.parse(name, text); data = text.encode()
-        _, _, new, _, prop = store(name, data, who, evs, bad, {fm})
-        tot["files"] += 1; tot["events"] += len(evs); tot["alerts_created"] += new; tot["actions_proposed"] += prop
-    return tot
-@api("/demo", ["POST"], role="admin")
-def demo(r, s, b): return load_samples(s["email"])
 @api("/files", role="viewer")
 def files(r, s, b): return [dict(f) for f in q("select id,name,sha,fmt,parsed,failed,uploader,ts from files order by id desc limit 100")]
 
@@ -335,8 +334,8 @@ def overview(r, s, b):
     hi = q("select max(t) m, min(t) n from events where t>0", one=True)
     if hi["m"]:
         top = hi["m"]; win = min(86400, max(3600, top - hi["n"])); n = 36; size = win / n; lo = top - win
-        ev = dict(q("select cast((t-?)/? as int) b, count(*) from events where t>=? group by b", (lo, size, lo)))
-        al = dict(q("select cast((e.t-?)/? as int) b, count(distinct e.id) from events e join alert_events ae on ae.event_id=e.id where e.t>=? group by b", (lo, size, lo)))
+        ev = {r[0]: r[1] for r in q("select FLOORDIV(t-?, ?) b, count(*) n from events where t>=? group by b", (lo, size, lo))}
+        al = {r[0]: r[1] for r in q("select FLOORDIV(e.t-?, ?) b, count(distinct e.id) n from events e join alert_events ae on ae.event_id=e.id where e.t>=? group by b", (lo, size, lo))}
         tl = [{"t": lo + i * size, "events": ev.get(i, 0) + (ev.get(n, 0) if i == n - 1 else 0), "flagged": al.get(i, 0) + (al.get(n, 0) if i == n - 1 else 0)} for i in range(n)]
     tac = {}
     for row in q("select mitre, count(*) c, max(severity) s from alerts where mitre!='' and status!='closed' group by mitre"):
@@ -355,29 +354,10 @@ def audit_list(r, s, b): return [dict(a) for a in q("select id,ts,actor,action,d
 def audit_verify(r, s, b): return C.verify()
 @api("/audit/export", role="admin")
 def audit_export(r, s, b):
-    pub = (C.DATA / "keys" / "instance_public.pem").read_text()
+    pub = C.public_pem()
     body = json.dumps({"public_key": pub, "entries": [dict(a) for a in q("select * from audit order by id")]}, indent=1)
     audit(s["email"], "audit_exported")
     return Response(body, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="riskbyte-audit-{time.strftime("%Y%m%d")}.json"'})
-
-# ---------- bootstrap from environment (serverless hosts with no persistent disk) ----------
-def bootstrap():
-    """If RB_ADMIN_EMAIL / RB_ADMIN_PASSWORD are set, recreate that admin on a fresh database so the public setup page is
-    never exposed and sign-in keeps working after the host wipes /tmp. RB_DEMO_DATA=1 also reloads the sample incident."""
-    email, pw = (os.environ.get(k, "").strip() for k in ("RB_ADMIN_EMAIL", "RB_ADMIN_PASSWORD"))
-    if not (email and pw): return
-    if len(pw) < 12: log.error("RB_ADMIN_PASSWORD must be at least 12 characters; admin not created"); return
-    with C.LOCK:
-        u = q("select * from users where email=?", (email.lower(),), one=True)
-        if u:                                                     # keep the env admin in step with the settings
-            if not password_ok(u, pw) or u["role"] != "admin":
-                x("update users set pw=?, role='admin', fails=0, locked=0 where id=?", (PH.hash(pw), u["id"]))
-            return
-        if q("select 1 from users limit 1", one=True): return
-        x("insert into users(email,pw,totp,role,recovery,created) values(?,?,?,?,?,?)", (email.lower(), PH.hash(pw), "", "admin", "[]", time.time()))
-    audit("system", "setup", "admin created from environment")
-    if os.environ.get("RB_DEMO_DATA") == "1" and not q("select 1 from files limit 1", one=True): load_samples("system")
-bootstrap()
 
 # ---------- app ----------
 SEC = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",

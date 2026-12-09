@@ -1,85 +1,48 @@
-"""RiskByte core: storage, signed audit chain, log parsers and detection rules."""
-import os, re, io, csv, gzip, json, time, base64, sqlite3, hashlib, zipfile, threading, ipaddress
+"""RiskByte core: signed audit chain, log parsers and detection rules. Storage lives in db.py."""
+import os, re, io, csv, gzip, json, time, base64, hashlib, zipfile, ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote_plus
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from . import db
+from .db import q, x, LOCK
 
-# Vercel (and other serverless hosts) only allow writing to /tmp, and it is wiped whenever an instance is recycled.
+# Vercel (and other serverless hosts) only allow writing to /tmp. Persistent data goes to the database (Postgres there).
 DATA = Path(os.environ.get("RB_DATA") or ("/tmp/riskbyte" if os.environ.get("VERCEL") else "data")); (DATA / "files").mkdir(parents=True, exist_ok=True)
-LOCK = threading.RLock()
 LIM = 50 * 1024 * 1024
-SCHEMA = """
-create table if not exists users(id integer primary key, email text unique, pw text, totp text, role text, fails int default 0, locked real default 0, last_code text default '', last_step text default '', recovery text default '[]', created real default 0);
-create table if not exists sessions(id text primary key, user_id int, created real, last real, csrf text);
-create table if not exists files(id integer primary key, name text, sha text, fmt text, parsed int, failed int, uploader text, ts real);
-create table if not exists events(id integer primary key, file_id int, ts text, t real default 0, source text, src_ip text, dst_ip text, dport text default '', usr text, etype text, msg text, raw text);
-create table if not exists alerts(id integer primary key, rule text, title text, severity int, mitre text, dkey text, src_ip text, status text default 'open', count int default 1, first_seen real, last_seen real,
-  risk int default 0, verdict text default '', summary text default '', assignee text default '', target_user text default '', target_host text default '');
-create table if not exists alert_events(alert_id int, event_id int);
-create table if not exists actions(id integer primary key, alert_id int, type text, target text, state text, proposed_by text, approved_by text, ts real, reason text default '');
-create table if not exists notes(id integer primary key, alert_id int, author text, body text, ts real);
-create table if not exists iocs(id integer primary key, value text unique, kind text, note text, added_by text, ts real);
-create table if not exists audit(id integer primary key, ts int, actor text, action text, detail text, prev text, hash text, sig text);
-create index if not exists ix_ae on alert_events(alert_id);
-create index if not exists ix_ev_src on events(src_ip);
-create index if not exists ix_ev_t on events(t);
-create trigger if not exists audit_no_update before update on audit begin select raise(abort,'append-only'); end;
-create trigger if not exists audit_no_delete before delete on audit begin select raise(abort,'append-only'); end;
-"""
-# columns added after the first release: applied to older databases on start
-MIGRATIONS = [("events", "t", "real default 0"), ("events", "dport", "text default ''"), ("alerts", "risk", "int default 0"),
-              ("alerts", "verdict", "text default ''"), ("alerts", "summary", "text default ''"), ("alerts", "assignee", "text default ''"),
-              ("alerts", "target_user", "text default ''"), ("alerts", "target_host", "text default ''"), ("actions", "reason", "text default ''"),
-              ("users", "created", "real default 0")]
 
-def conn():
-    c = sqlite3.connect(DATA / "rb.db", timeout=30); c.row_factory = sqlite3.Row; return c
-def init():
-    with LOCK:
-        c = conn()
-        try:
-            for t, col, typ in MIGRATIONS:          # add missing columns before indexes reference them
-                if c.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone():
-                    cols = {r[1] for r in c.execute(f"pragma table_info({t})")}
-                    if col not in cols: c.execute(f"alter table {t} add column {col} {typ}")
-            c.executescript(SCHEMA); c.commit()
-        finally: c.close()
-def q(sql, a=(), one=False):
-    c = conn()
-    try: r = c.execute(sql, a).fetchall()
-    finally: c.close()
-    return (r[0] if r else None) if one else r
-def x(sql, a=()):
-    with LOCK:
-        c = conn()
-        try: cur = c.execute(sql, a); c.commit(); return cur.lastrowid
-        finally: c.close()
+def init(): db.init(lambda: DATA / "rb.db")
 
-# ---- RSA key + signed, hash-chained audit log ----
+# ---- RSA key (kept in the database so every copy of the app signs with the same key) + signed, hash-chained audit log ----
 PSS = lambda: padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32)
 _KEY = None
 def key():
     global _KEY
-    p = DATA / "keys" / "instance_private.pem"
     with LOCK:
-        if _KEY is not None and p.exists(): return _KEY
-        if not p.exists():
-            p.parent.mkdir(exist_ok=True)
-            k = rsa.generate_private_key(65537, int(os.environ.get("RB_RSA_BITS", "4096")))
-            p.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-            os.chmod(p, 0o600)
-            (p.parent / "instance_public.pem").write_bytes(k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
-        _KEY = serialization.load_pem_private_key(p.read_bytes(), None); return _KEY
+        if _KEY is not None: return _KEY
+        row = q("select v from meta where k='signing_key'", one=True)
+        if not row:
+            legacy = DATA / "keys" / "instance_private.pem"                # installs from before keys moved into the database
+            pem = legacy.read_text() if legacy.exists() else rsa.generate_private_key(65537, int(os.environ.get("RB_RSA_BITS", "4096"))).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+            with db.tx() as t:
+                t.lock(424202)                                                # two cold starts must agree on one key
+                if not t.q("select 1 from meta where k='signing_key'", one=True): t.x("insert into meta(k,v) values('signing_key',?)", (pem,))
+            row = q("select v from meta where k='signing_key'", one=True)
+        _KEY = serialization.load_pem_private_key(row["v"].encode(), None); return _KEY
+def public_pem():
+    return key().public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
 def _body(ts, actor, action, detail, prev): return json.dumps([ts, actor, action, detail, prev], separators=(",", ":"))
 def audit(actor, action, detail=""):
-    with LOCK:
-        last = q("select hash from audit order by id desc limit 1", one=True)
+    k = key()
+    with db.tx() as t:
+        t.lock(424203)                                                        # one writer at a time keeps the chain linear
+        last = t.q("select hash from audit order by id desc limit 1", one=True)
         prev = last["hash"] if last else "0" * 64
         ts = int(time.time()); h = hashlib.sha256(_body(ts, actor, action, detail, prev).encode()).hexdigest()
-        sig = base64.b64encode(key().sign(h.encode(), PSS(), hashes.SHA256())).decode()
-        x("insert into audit(ts,actor,action,detail,prev,hash,sig) values(?,?,?,?,?,?,?)", (ts, actor, action, detail, prev, h, sig))
+        sig = base64.b64encode(k.sign(h.encode(), PSS(), hashes.SHA256())).decode()
+        t.x("insert into audit(ts,actor,action,detail,prev,hash,sig) values(?,?,?,?,?,?,?)", (ts, actor, action, detail, prev, h, sig))
 def verify():
     rows = q("select * from audit order by id")
     if not rows: return {"ok": None, "checked": 0, "note": "No audit entries yet"}
@@ -276,26 +239,23 @@ def detect(evs, iocs=()):
     return list(out.values())
 
 def ingest(file_id, evs):
-    """Store events, run detections, dedupe into alerts. Returns ids of alerts created or updated."""
+    """Store events, run detections, dedupe into alerts. Returns (new alert count, ids of alerts created or updated)."""
     touched, new = [], 0
     iocs = [r["value"] for r in q("select value from iocs")]
-    with LOCK:
-        c = conn()
-        try:
-            now = time.time(); ids = []
-            for e in evs:
-                t = to_epoch(e["ts"], now)
-                ids.append(c.execute("insert into events(file_id,ts,t,source,src_ip,dst_ip,dport,usr,etype,msg,raw) values(?,?,?,?,?,?,?,?,?,?,?)",
-                           (file_id, e["ts"], t, e["source"], e["src_ip"], e["dst_ip"], str(e.get("dport") or ""), e["usr"], e["etype"], e["msg"][:1000], e["raw"][:4000])).lastrowid)
-            for a in detect(evs, iocs):
-                r = c.execute("select id from alerts where dkey=? and status!='closed'", (a["key"],)).fetchone()
-                if r:
-                    aid = r["id"]; c.execute("update alerts set count=count+?, last_seen=?, severity=max(severity,?) where id=?", (len(a["idx"]), now, a["severity"], aid))
-                else:
-                    aid = c.execute("insert into alerts(rule,title,severity,mitre,dkey,src_ip,count,first_seen,last_seen,target_user,target_host) values(?,?,?,?,?,?,?,?,?,?,?)",
-                          (a["rule"], a["title"], a["severity"], a["mitre"], a["key"], a["src_ip"], len(a["idx"]), now, now, a["user"], a["host"])).lastrowid; new += 1
-                for i in a["idx"][:200]: c.execute("insert into alert_events values(?,?)", (aid, ids[i]))
-                touched.append(aid)
-            c.commit()
-        finally: c.close()
+    now = time.time()
+    with db.tx() as t:
+        ids = t.insert_many("events", ["file_id", "ts", "t", "source", "src_ip", "dst_ip", "dport", "usr", "etype", "msg", "raw"],
+                            [(file_id, e["ts"], to_epoch(e["ts"], now), e["source"], e["src_ip"], e["dst_ip"], str(e.get("dport") or ""), e["usr"], e["etype"],
+                              e["msg"][:1000], e["raw"][:4000]) for e in evs])
+        links = []
+        for a in detect(evs, iocs):
+            r = t.q("select id from alerts where dkey=? and status!='closed'", (a["key"],), one=True)
+            if r:
+                aid = r["id"]; t.x("update alerts set count=count+?, last_seen=?, severity=GREATEST(severity,?) where id=?", (len(a["idx"]), now, a["severity"], aid))
+            else:
+                aid = t.x("insert into alerts(rule,title,severity,mitre,dkey,src_ip,count,first_seen,last_seen,target_user,target_host) values(?,?,?,?,?,?,?,?,?,?,?)",
+                          (a["rule"], a["title"], a["severity"], a["mitre"], a["key"], a["src_ip"], len(a["idx"]), now, now, a["user"], a["host"])); new += 1
+            links += [(aid, ids[i]) for i in a["idx"][:200]]
+            touched.append(aid)
+        if links: t.insert_many("alert_events", ["alert_id", "event_id"], links, returning=False)
     return new, touched

@@ -41,7 +41,7 @@ const ICONS = {
   check: 'M5 12l5 5L20 7', x: 'M6 6l12 12M18 6L6 18', refresh: 'M20 11a8 8 0 10-2.3 5.7M20 4v7h-7',
   block_ip: 'M12 21a9 9 0 100-18 9 9 0 000 18zM5.6 5.6l12.8 12.8', isolate_host: 'M3 5h18v11H3zM8 20h8M12 16v4',
   disable_user: 'M15 20v-1a4 4 0 00-4-4H7a4 4 0 00-4 4v1M9 11a4 4 0 100-8 4 4 0 000 8zM17 8l4 4M21 8l-4 4',
-  download: 'M12 4v12M7 11l5 5 5-5M4 20h16', sample: 'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
+  download: 'M12 4v12M7 11l5 5 5-5M4 20h16', key: 'M15 7a4 4 0 11-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0115 7zM16.5 9.5h.01',
 };
 const icon = (n, size = 18) => s('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, s('path', { d: ICONS[n] || '' }));
 const logo = (size = 24) => s('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': 'true' },
@@ -104,74 +104,115 @@ function modal(title, body, opts = {}) {
 }
 
 // ---------- boot / auth ----------
+let authState = { first: false, signup: true };
 async function boot() {
   clearInterval(pollT);
   try {
     const st = await api('/session');
     if (st.unconfigured) return configView(st.unconfigured);
-    if (st.needed) return setupView();
-    if (!st.user) { me = null; return loginView(); }
+    authState = { first: !!st.first, signup: st.signup !== false };
+    if (!st.user) { me = null; return st.first ? signupView() : loginView(); }
     me = st.user;
     if (!location.hash || location.hash === '#/') location.hash = '#/overview'; else render();
     pollT = setInterval(refreshCounts, 30000);
   } catch { me = null; loginView(); }
 }
 function authShell(content) {
-  const lit = { 0: 2, 1: 4, 6: 3, 7: 1 };
+  const point = (ic, title, text) => h('li', {}, h('span', { class: 'pt-ic' }, icon(ic, 18)), h('div', {}, h('b', {}, title), h('span', {}, text)));
   root.replaceChildren(h('div', { class: 'auth' },
     h('aside', { class: 'auth-side' },
       h('div', { class: 'brand' }, logo(28), 'RiskByte'),
-      h('div', {}, h('h1', {}, 'Your logs, read the way an analyst would.'),
-        h('p', {}, 'RiskByte parses what your systems record, follows attacks across the MITRE ATT&CK chain, explains every alert with evidence, and waits for a person to approve any response.'),
-        h('div', { class: 'chain', 'aria-hidden': 'true' }, TACTICS.slice(0, 8).map((t, i) => h('div', { class: 'cell' + (lit[i] ? ' lit c' + lit[i] : '') }, h('span', { class: 'nm' }, t))))),
-      h('p', { class: 'mut' }, 'Self-hosted. No cloud APIs, no tracking, no external fonts.')),
-    h('main', { class: 'auth-form' }, h('div', { class: 'box' }, content))));
+      h('div', { class: 'auth-pitch' },
+        h('h1', {}, 'Security operations, explained.'),
+        h('p', {}, 'Upload your logs and RiskByte finds the attacks in them, explains each one with evidence, and helps your team decide what to do next.'),
+        h('ul', { class: 'points' },
+          point('alerts', 'Detects real attack patterns', 'Brute force, SQL injection, Log4Shell, port scans, encoded PowerShell and more.'),
+          point('agent', 'Explains every alert', 'Risk score, MITRE ATT&CK technique, evidence and recommended steps.'),
+          point('audit', 'Keeps a signed record', 'Every decision is written to a tamper-evident audit trail.'))),
+      h('p', { class: 'mut small' }, 'Software Engineering project, Salim Habib University')),
+    h('main', { class: 'auth-form' }, h('div', { class: 'box' }, h('div', { class: 'brand mob' }, logo(26), 'RiskByte'), content))));
 }
 function configView(msg) {
   authShell(h('div', {},
-    h('h2', {}, 'Finish setting up this deployment'),
-    h('p', { class: 'lead' }, 'This copy of RiskByte runs on serverless hosting, where the database is temporary. The administrator account therefore comes from the hosting settings, so sign-in keeps working after restarts.'),
+    h('h2', {}, 'Almost ready'),
+    h('p', { class: 'lead' }, 'This deployment needs a database before anyone can sign up.'),
     h('ol', { class: 'steps' },
-      h('li', {}, 'In the hosting settings, add RB_ADMIN_EMAIL (your email) and RB_ADMIN_PASSWORD (12 or more characters).'),
-      h('li', {}, 'Optionally add RB_DEMO_DATA = 1 to load the sample incident automatically.'),
-      h('li', {}, 'Redeploy, then sign in with that email and password.')),
-    h('p', { class: 'mut', css: { marginTop: '16px' } }, msg)));
+      h('li', {}, 'Open the project in Vercel and go to the Storage tab.'),
+      h('li', {}, 'Create a Neon (Postgres) database and connect it to this project.'),
+      h('li', {}, 'Redeploy, then come back here to create your account.')),
+    h('p', { class: 'mut', css: { marginTop: '18px' } }, msg)));
 }
-function setupView() {
+const switchLink = (text, label, fn) => h('p', { class: 'switch' }, text + ' ', h('a', { href: '#', onclick: e => { e.preventDefault(); fn(); } }, label));
+function signupView() {
   const err = h('div');
-  const f = h('form', { onsubmit: async e => {
+  const meter = h('div', { class: 'meter' }, h('i'));
+  const hint = h('span', { class: 'mut small' }, 'At least 12 characters. A short phrase is easiest to remember.');
+  const f = h('form', { novalidate: true, onsubmit: async e => {
     e.preventDefault(); err.replaceChildren();
+    if (!f.n.value.trim()) return err.append(errBox('Enter your name.'));
+    if (f.p.value.length < 12) return err.append(errBox('Use a password of at least 12 characters.'));
     if (f.p.value !== f.p2.value) return err.append(errBox('The two passwords do not match.'));
-    const b = f.querySelector('button'); busy(b, true, 'Creating…');
-    try { await api('/setup', { method: 'POST', body: { email: f.e.value, password: f.p.value } }); toast('Administrator created. Sign in to continue.'); loginView(); }
-    catch (x) { err.append(errBox(x.message)); busy(b, false); }
+    const b = f.querySelector('button[type=submit]'); busy(b, true, 'Creating account…');
+    try {
+      const r = await api('/signup', { method: 'POST', body: { name: f.n.value, email: f.e.value, password: f.p.value } });
+      loginView({ email: r.email, notice: r.first ? 'Your administrator account is ready. Sign in to continue.' : 'Your account is ready. Sign in to continue.' });
+    } catch (x) { err.append(errBox(x.message)); busy(b, false); }
   } },
-    h('h2', {}, 'Set up RiskByte'), h('p', { class: 'lead' }, 'Create the administrator account. You can add teammates after signing in.'),
-    h('label', { class: 'f', for: 'e' }, 'Work email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username' }),
-    h('label', { class: 'f', for: 'p' }, 'Password, at least 12 characters'), h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
-    h('label', { class: 'f', for: 'p2' }, 'Repeat password'), h('input', { id: 'p2', name: 'p2', type: 'password', required: true, autocomplete: 'new-password' }),
-    err, btn('Create administrator', { type: 'submit', class: 'btn pri' }));
-  authShell(f);
+    h('h2', {}, authState.first ? 'Create the first account' : 'Create your account'),
+    h('p', { class: 'lead' }, authState.first ? 'You are the first person here, so this account becomes the administrator.' : 'New accounts start with view-only access. An administrator can give you more.'),
+    h('label', { class: 'f', for: 'n' }, 'Full name'), h('input', { id: 'n', name: 'n', required: true, autocomplete: 'name', maxlength: 80 }),
+    h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'email' }),
+    h('label', { class: 'f', for: 'p' }, 'Password'), h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password',
+      oninput: () => { const l = f.p.value.length, sc = l >= 20 ? 3 : l >= 16 ? 2 : l >= 12 ? 1 : 0; meter.className = 'meter m' + sc; hint.textContent = ['At least 12 characters. A short phrase is easiest to remember.', 'Good. Longer is even better.', 'Strong.', 'Very strong.'][sc]; } }),
+    meter, hint,
+    h('label', { class: 'f', for: 'p2', css: { marginTop: '14px' } }, 'Confirm password'), h('input', { id: 'p2', name: 'p2', type: 'password', required: true, autocomplete: 'new-password' }),
+    err, btn('Create account', { type: 'submit', class: 'btn pri' }),
+    authState.first ? null : switchLink('Already have an account?', 'Sign in', () => loginView()));
+  authShell(f); setTimeout(() => f.n.focus(), 30);
 }
-function loginView() {
+function loginView(o = {}) {
   const err = h('div');
   const f = h('form', { onsubmit: async e => {
     e.preventDefault(); err.replaceChildren(); const b = f.querySelector('button[type=submit]'); busy(b, true, 'Signing in…');
     try { await api('/login', { method: 'POST', body: { email: f.e.value, password: f.p.value } }); await boot(); }
-    catch (x) { err.append(errBox(x.message === 'Invalid email or password' ? 'That email or password is not right. After 5 failed tries the account locks for 5 minutes.' : x.message)); busy(b, false); b.lastChild.textContent = 'Sign in'; }
+    catch (x) { err.append(errBox(x.message === 'Invalid email or password' ? 'That email or password is not right.' : x.message)); busy(b, false); }
   } },
-    h('h2', {}, 'Sign in'), h('p', { class: 'lead' }, 'Use your work email and password.'),
-    h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username' }),
+    h('h2', {}, 'Sign in'), h('p', { class: 'lead' }, 'Welcome back. Sign in with your email and password.'),
+    o.notice ? h('div', { class: 'notice' }, icon('check', 16), o.notice) : null,
+    h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username', value: o.email || null }),
     h('label', { class: 'f', for: 'p' }, 'Password'), h('input', { id: 'p', name: 'p', type: 'password', required: true, autocomplete: 'current-password' }),
-    err, btn('Sign in', { type: 'submit', class: 'btn pri' }));
-  authShell(f); setTimeout(() => f.e.focus(), 30);
+    err, btn('Sign in', { type: 'submit', class: 'btn pri' }),
+    authState.signup ? switchLink('New to RiskByte?', 'Create an account', () => signupView()) : h('p', { class: 'switch mut' }, 'Need access? Ask an administrator to add you.'));
+  authShell(f); setTimeout(() => (o.email ? f.p : f.e).focus(), 30);
 }
+function changePassword() {
+  const err = h('div'); let close;
+  const f = h('form', { onsubmit: async e => {
+    e.preventDefault(); err.replaceChildren();
+    if (f.n.value !== f.n2.value) return err.append(errBox('The new passwords do not match.'));
+    const b = f.querySelector('button[type=submit]'); b.disabled = true;
+    try { await api('/account/password', { method: 'POST', body: { current: f.c.value, new: f.n.value } }); close(); toast('Password changed. Other devices were signed out.'); }
+    catch (x) { err.append(errBox(x.message)); b.disabled = false; }
+  } },
+    h('label', { class: 'f' }, 'Current password'), h('input', { name: 'c', type: 'password', required: true, autocomplete: 'current-password' }),
+    h('label', { class: 'f' }, 'New password, at least 12 characters'), h('input', { name: 'n', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
+    h('label', { class: 'f' }, 'Confirm new password'), h('input', { name: 'n2', type: 'password', required: true, autocomplete: 'new-password' }),
+    err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Change password', { type: 'submit', class: 'btn pri' })));
+  close = modal('Change password', f);
+}
+const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
+const ROLE_LABEL = { admin: 'Administrator', analyst: 'Analyst', viewer: 'Viewer (read-only)' };
 
 // ---------- shell & routing ----------
 const PAGES = {
-  overview: ['Overview', 'overview', pOverview], alerts: ['Alerts', 'alerts', pAlerts], agent: ['Agent', 'agent', pAgent],
-  ingest: ['Ingest logs', 'ingest', pIngest], response: ['Response', 'response', pResponse], watchlist: ['Watchlist', 'watchlist', pWatchlist],
-  audit: ['Audit trail', 'audit', pAudit], team: ['Team', 'team', pTeam, 'admin'],
+  overview: ['Overview', 'overview', pOverview, null, 'Threat level, attack chain and what needs attention'],
+  alerts: ['Alerts', 'alerts', pAlerts, null, 'Investigate detections, evidence and recommended steps'],
+  agent: ['Agent', 'agent', pAgent, null, 'Ask questions about your data in plain language'],
+  ingest: ['Upload logs', 'ingest', pIngest, null, 'Add log files for RiskByte to analyse'],
+  response: ['Response', 'response', pResponse, null, 'Approve or reject proposed containment actions'],
+  watchlist: ['Watchlist', 'watchlist', pWatchlist, null, 'Known-bad IP addresses and domains to look out for'],
+  audit: ['Audit trail', 'audit', pAudit, null, 'Signed, tamper-evident record of every action'],
+  team: ['Team', 'team', pTeam, 'admin', 'Manage who can use this workspace and what they can do'],
 };
 window.addEventListener('hashchange', () => { if (me) render(); });
 document.addEventListener('keydown', e => {
@@ -188,15 +229,19 @@ function render() {
     Object.entries(PAGES).filter(([, v]) => !v[3] || can(v[3])).map(([k, v]) => h('a', { class: 'navi' + (k === key ? ' on' : ''), href: '#/' + k, 'aria-current': k === key ? 'page' : null },
       icon(v[1]), v[0], k === 'alerts' ? h('span', { class: 'badge', id: 'b-alerts' }, counts.open || '') : k === 'response' ? h('span', { class: 'badge' + (counts.pending ? ' hot' : ''), id: 'b-resp' }, counts.pending || '') : null)),
     h('div', { class: 'grow' }),
-    h('div', { class: 'who' }, h('span', { class: 'em', title: me.email }, me.email), h('span', { class: 'mut' }, me.role[0].toUpperCase() + me.role.slice(1)),
-      btn('Sign out', { class: 'btn ghost sm', onclick: async () => { try { await api('/logout', { method: 'POST' }); } catch { /* already gone */ } me = null; chat = []; location.hash = ''; boot(); } }, 'logout')));
+    h('div', { class: 'who' },
+      h('div', { class: 'me' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(me.name)),
+        h('div', { class: 'me-t' }, h('b', { title: me.email }, me.name || me.email), h('span', {}, ROLE_LABEL[me.role] || me.role))),
+      h('div', { class: 'row', css: { gap: '4px' } },
+        btn('Password', { class: 'btn ghost sm', onclick: changePassword, title: 'Change your password' }, 'key'),
+        btn('Sign out', { class: 'btn ghost sm', onclick: async () => { try { await api('/logout', { method: 'POST' }); } catch { /* already gone */ } me = null; chat = []; location.hash = ''; boot(); } }, 'logout'))));
   const ask = h('form', { class: 'askbar', role: 'search', onsubmit: e => { e.preventDefault(); const v = ask.q.value.trim(); if (!v) return; pendingQ = v; ask.q.value = ''; if (key === 'agent') render(); else location.hash = '#/agent'; } },
     icon('agent', 16), h('input', { id: 'ask', name: 'q', placeholder: 'Ask the agent: “what should I do first?”', autocomplete: 'off', 'aria-label': 'Ask the agent' }), h('kbd', {}, '/'));
   const page_ = h('div', { class: 'page' });
   root.replaceChildren(h('div', { class: 'shell' }, rail,
     h('div', { class: 'main' },
       h('header', { class: 'top' }, h('button', { class: 'btn ghost menu-btn', type: 'button', 'aria-label': 'Menu', onclick: () => rail.classList.toggle('open') }, icon('menu')),
-        h('span', { class: 'title' }, P[0]), ask),
+        h('div', { class: 'title' }, h('b', {}, P[0]), P[4] ? h('span', {}, P[4]) : null), ask),
       page_)));
   rail.addEventListener('click', e => { if (e.target.closest('a')) rail.classList.remove('open'); });
   Promise.resolve(P[2](page_, arg)).catch(e => page_.append(h('div', { class: 'card' }, errBox(e.message))));
@@ -252,11 +297,9 @@ function chain(tactics) {
 async function pOverview(el) {
   const o = await api('/overview'); const p = o.posture;
   const LV = { calm: 'Calm', guarded: 'Guarded', elevated: 'Elevated', high: 'High', severe: 'Severe' };
+  if (o.events === 0) return el.append(welcome());
   const actions = h('div', { class: 'row actions' });
-  if (o.events === 0) {
-    if (can('admin')) actions.append(btn('Load sample data', { class: 'btn pri', onclick: e => loadSamples(e.currentTarget) }, 'sample'));
-    if (can('analyst')) actions.append(h('a', { class: 'btn', href: '#/ingest' }, icon('ingest', 16), 'Upload logs'));
-  } else {
+  {
     if (p.top.length) actions.append(h('a', { class: 'btn pri', href: '#/alerts/' + p.top[0] }, 'Open the riskiest alert'));
     if (can('analyst')) actions.append(btn('Run triage again', { onclick: async e => { const b = e.currentTarget; busy(b, true, 'Triaging…'); try { const r = await api('/agent/triage', { method: 'POST' }); toast(`Triaged ${plural(r.triaged, 'alert')}. ${r.proposed ? plural(r.proposed, 'new action') + ' proposed.' : 'No new actions needed.'}`); render(); } catch (x) { toast(x.message, true); busy(b, false); b.lastChild.textContent = b.dataset.l; } } }, 'refresh'));
     if (counts.pending || o.pending_actions) actions.append(h('a', { class: 'btn ghost', href: '#/response' }, `Review ${plural(o.pending_actions, 'pending action')}`));
@@ -268,7 +311,7 @@ async function pOverview(el) {
     h('div', { class: 'stats' }, [[o.open, 'open alerts'], [o.events.toLocaleString(), 'events analysed'], [o.files, 'files ingested'], [o.pending_actions, 'awaiting approval'], [ago(o.last_ingest), 'last ingest']]
       .map(([v, l]) => h('div', { class: 'stat' }, h('b', {}, v), h('span', {}, l)))));
   const maxR = Math.max(1, ...o.sources.map(x => x.risk));
-  const sources = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Who is behind it'), h('span', { class: 'sub' }, 'by highest risk')),
+  const sources = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Top sources'), h('span', { class: 'sub' }, 'ranked by risk')),
     o.sources.length ? h('div', { class: 'srcs' }, o.sources.map(x => h('div', { class: 'src' },
       h('div', {}, h('a', { class: 'mono', href: '#/agent', onclick: () => { pendingQ = 'Tell me about ' + x.ip; } }, x.ip),
         h('div', { class: 'mut' }, `${plural(x.alerts, 'alert')} · ${x.internet ? 'internet' : 'internal'}`)),
@@ -284,10 +327,19 @@ async function pOverview(el) {
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Attack chain'), h('span', { class: 'sub' }, 'MITRE ATT&CK tactics seen in open alerts, coloured by worst severity')), chain(o.tactics)),
     h('div', { class: 'grid g-2' }, act, recent)));
 }
-async function loadSamples(b) {
-  busy(b, true, 'Loading…');
-  try { const r = await api('/demo', { method: 'POST' }); toast(`Loaded ${r.events} sample events. ${plural(r.alerts_created, 'alert')} raised, ${plural(r.actions_proposed, 'action')} proposed by the agent.`); location.hash = '#/overview'; render(); }
-  catch (x) { toast(x.message, true); busy(b, false); b.lastChild.textContent = b.dataset.l; }
+function welcome() {
+  const first = (me.name || '').split(' ')[0];
+  const step = (n, t, d) => h('li', {}, h('span', { class: 'num' }, n), h('div', {}, h('b', {}, t), h('span', {}, d)));
+  return h('div', { class: 'stack' },
+    h('section', { class: 'card welcome' },
+      h('h1', {}, first ? `Welcome, ${first}.` : 'Welcome.'),
+      h('p', { class: 'lead' }, 'Your workspace is empty. Upload a log file and RiskByte will look for attacks in it, explain what it finds and suggest what to do.'),
+      h('ol', { class: 'howto' },
+        step('1', 'Upload a log file', 'Server, firewall, IDS or web logs: syslog, JSON, CSV, Suricata, Zeek, Windows events, nginx or Apache.'),
+        step('2', 'Review what was found', 'Each alert gets a risk score, an explanation with evidence and recommended steps.'),
+        step('3', 'Decide and record', 'Approve or reject proposed actions. Every decision is signed into the audit trail.')),
+      can('analyst') ? h('div', { class: 'row', css: { marginTop: '22px' } }, h('a', { class: 'btn pri', href: '#/ingest' }, icon('ingest', 16), 'Upload your first log file'))
+        : h('div', { class: 'notice', css: { marginTop: '22px' } }, icon('team', 16), 'You have view-only access. Alerts appear here once an analyst uploads logs. An administrator can change your role on the Team page.')));
 }
 function alertItem(a, sel, onclick) {
   return h(onclick ? 'button' : 'a', { class: 'aitem' + (sel ? ' sel' : '') + (a.status === 'closed' ? ' closed' : ''), href: onclick ? null : '#/alerts/' + a.id, type: onclick ? 'button' : null, onclick },
@@ -458,9 +510,6 @@ async function pIngest(el) {
     h('tbody', {}, fs.map(f => h('tr', {}, h('td', {}, f.name), h('td', {}, f.fmt), h('td', {}, f.parsed.toLocaleString()), h('td', {}, f.failed), h('td', { class: 'mut' }, f.uploader), h('td', { class: 'mut' }, ago(f.ts))))))) : h('div', { class: 'empty' }, 'No files ingested yet.');
   const hist = h('div', {}, histTable(files));
   const side = h('div', { class: 'stack' },
-    can('admin') ? h('section', { class: 'card' }, h('h2', { css: { marginBottom: '8px' } }, 'Try it with sample data'),
-      h('p', { class: 'tx2', css: { marginBottom: '14px' } }, 'Five synthetic logs from one bad afternoon: SSH brute force that succeeds, password spraying, SQL injection, Log4Shell, a port scan, a Cobalt Strike beacon and a cleared Windows log.'),
-      btn('Load sample data', { class: 'btn', onclick: e => loadSamples(e.currentTarget) }, 'sample')) : null,
     h('section', { class: 'card' }, h('h2', { css: { marginBottom: '8px' } }, 'What happens next'),
       h('ol', { class: 'steps' }, h('li', {}, 'Lines are parsed and anything unreadable is reported, never silently dropped.'), h('li', {}, 'Detection rules run locally and repeated matches merge into one alert.'),
         h('li', {}, 'The agent scores each alert, explains it with evidence and proposes a first response for the riskiest.'), h('li', {}, 'The original file is kept and its SHA-256 goes into the signed audit trail.'))));
@@ -554,24 +603,27 @@ async function pTeam(el) {
     const f = h('form', { onsubmit: async e => {
       e.preventDefault(); err.replaceChildren(); const b = f.querySelector('button[type=submit]'); b.disabled = true;
       try {
-        const r = await api('/users', { method: 'POST', body: { email: f.e.value, password: f.p.value, role: f.r.value } });
+        const r = await api('/users', { method: 'POST', body: { name: f.nm.value, email: f.e.value, password: f.p.value, role: f.r.value } });
         close(); render(); toast(`Added ${r.email}. Share the temporary password with them privately.`);
       } catch (x) { err.append(errBox(x.message)); b.disabled = false; }
     } },
+      h('label', { class: 'f' }, 'Full name'), h('input', { name: 'nm', required: true, maxlength: 80 }),
       h('label', { class: 'f' }, 'Email'), h('input', { name: 'e', type: 'email', required: true }),
       h('label', { class: 'f' }, 'Temporary password, at least 12 characters'), h('input', { name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
       h('label', { class: 'f' }, 'Role'), h('select', { name: 'r' }, h('option', { value: 'analyst' }, 'Analyst: triage, propose and approve'), h('option', { value: 'viewer' }, 'Viewer: read only'), h('option', { value: 'admin' }, 'Admin: everything, including the team')),
       err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Add teammate', { type: 'submit', class: 'btn pri' })));
     close = modal('Add a teammate', f);
   };
-  el.append(h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Team'), h('span', { class: 'spacer' }), btn('Add teammate', { class: 'btn pri', onclick: invite }, 'team')),
-    h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Email', 'Role', 'Status', ''].map(t => h('th', {}, t)))),
+  el.append(h('div', { class: 'banner', css: { marginBottom: '18px' } }, icon('team', 18), h('span', {}, 'People can create their own account from the sign-in page. New accounts start as viewers (read-only). Change a role here to let someone upload logs and approve actions.')),
+    h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Team'), h('span', { class: 'spacer' }), btn('Add teammate', { class: 'btn pri', onclick: invite }, 'team')),
+    h('table', { class: 'tbl team' }, h('thead', {}, h('tr', {}, ['Member', 'Role', 'Status', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, users.map(u => {
         const self = u.email === me.email;
         const rs = h('select', { disabled: self, 'aria-label': 'Role for ' + u.email, css: { margin: 0, width: 'auto' }, onchange: async e => { try { await api(`/users/${u.id}/role`, { method: 'POST', body: { role: e.target.value } }); toast(`${u.email} is now ${e.target.value}`); } catch (x) { toast(x.message, true); render(); } } },
           ['admin', 'analyst', 'viewer'].map(r => h('option', { value: r }, r[0].toUpperCase() + r.slice(1))));
         rs.value = u.role;
-        return h('tr', {}, h('td', {}, u.email, self ? h('span', { class: 'mut' }, ' (you)') : null), h('td', {}, rs),
+        return h('tr', {}, h('td', {}, h('div', { class: 'member' }, h('span', { class: 'avatar sm', 'aria-hidden': 'true' }, initials(u.name || u.email)),
+            h('div', {}, h('b', {}, (u.name || u.email.split('@')[0]) + (self ? ' (you)' : '')), h('div', { class: 'mut small' }, u.email)))), h('td', {}, rs),
           h('td', {}, u.locked ? h('span', { class: 'err' }, 'Locked for 5 min') : h('span', { class: 'okm' }, 'Active')),
           h('td', {}, self ? null : btn('Remove', { class: 'btn sm danger', onclick: async () => { if (!(await confirmBox(`Remove ${u.email}?`, 'They will be signed out immediately and can no longer sign in.', 'Remove'))) return; try { await api('/users/' + u.id, { method: 'DELETE' }); toast(`Removed ${u.email}`); render(); } catch (x) { toast(x.message, true); } } })));
       })))));

@@ -8,8 +8,7 @@ CPU-only. No cloud APIs, no external fonts or CDNs.
 
     docker compose up -d --build        # then open http://localhost:8000
 
-First visit shows setup: create the admin account with an email and a password of 12+ characters.
-Then press **Load sample data** on the overview to see the agent work on a realistic incident.
+First visit shows sign-up: the first account becomes the administrator. Others sign up as viewers until promoted.
 
 Optional local LLM (small model, CPU) for free-form questions and second-opinion summaries:
 
@@ -25,27 +24,19 @@ Use HTTPS in any real deployment and remove `RB_INSECURE_DEV` (that switches on 
 
 Tests: `pip install pytest httpx && RB_RSA_BITS=2048 pytest tests`
 
-## Deploy on Vercel (demo mode)
+## Deploy on Vercel
 
-Vercel runs RiskByte as a serverless function. It has no permanent disk: the database lives in `/tmp` and is wiped whenever Vercel
-recycles an instance (usually after some idle time). So on Vercel the admin account is created from environment variables on every
-fresh start, and the sample incident can be reloaded automatically. Alerts, notes, uploads and the audit log do **not** survive a reset.
-For real use, run the Docker image on a host with a persistent volume (Railway, Render, Fly.io, a VPS).
+Vercel runs several short-lived copies of the app with temporary disks, so RiskByte keeps everything (accounts, alerts,
+uploads, audit trail) in a Postgres database when `DATABASE_URL` is set. Locally and in Docker it uses SQLite.
 
-1. In Vercel: **Add New -> Project ->** import this repo. Framework preset: **Other**. Leave build settings empty.
-2. Add environment variables:
+1. In Vercel: **Add New -> Project ->** import this repo. Framework preset: **Other**.
+2. Open the project's **Storage** tab, create a **Neon** (Postgres) database and connect it to the project.
+   Vercel adds `DATABASE_URL` automatically.
+3. Deploy, open the URL and **create an account**. The first account becomes the administrator; later sign-ups start as
+   viewers (read-only) until an administrator changes their role on the Team page.
 
-   | Name | Value |
-   |---|---|
-   | `RB_ADMIN_EMAIL` | your email |
-   | `RB_ADMIN_PASSWORD` | 12+ characters |
-   | `RB_DEMO_DATA` | `1` to load the sample incident on every fresh start |
-   | `RB_RSA_BITS` | `2048` (faster cold starts) |
-
-3. Deploy, open the URL and sign in with that email and password.
-
-Without `RB_ADMIN_EMAIL` and `RB_ADMIN_PASSWORD` the site shows setup instructions instead of a public setup page.
-Sessions are signed cookies, so sign-in works across Vercel's short-lived copies of the app.
+Optional settings: `RB_SIGNUP=closed` stops new sign-ups after the first account; `RB_RSA_BITS=2048` speeds up the first start.
+Without a database the site explains how to connect one instead of offering sign-up.
 
 Vercel limits uploads to about 4.5 MB per request and has no local LLM, so the optional AI features report that the model is unavailable.
 

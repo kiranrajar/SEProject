@@ -1,4 +1,4 @@
-"""Synthetic sample logs so a fresh install has something to investigate. The events are invented for demonstration."""
+"""TEST DATA ONLY: a synthetic incident used by the test suite. Not shipped with or loaded by the app."""
 import json, random
 from datetime import datetime, timedelta, timezone
 
