@@ -495,7 +495,7 @@ async function pIngest(el) {
       if (r.failures.length) box.append(h('details', { css: { marginTop: '12px' } }, h('summary', { class: 'mut' }, `Show the first ${r.failures.length} lines that could not be read`),
         h('ul', { class: 'mono' }, r.failures.map(x => h('li', {}, `${x.line}: ${x.reason}`)))));
       if (dry) {
-        box.append(h('div', { class: 'scroll', css: { marginTop: '14px' } }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Time', 'Source', 'From', 'User', 'Message'].map(t => h('th', {}, t)))),
+        box.append(h('div', { class: 'scroll', css: { marginTop: '14px' } }, h('table', { class: 'tbl prev' }, h('thead', {}, h('tr', {}, ['Time', 'Source', 'From', 'User', 'Message'].map(t => h('th', {}, t)))),
           h('tbody', {}, r.preview.map(e => h('tr', {}, h('td', { class: 'mono' }, e.ts), h('td', {}, e.source), h('td', { class: 'mono' }, e.src_ip), h('td', {}, e.usr), h('td', { class: 'mono msg' }, e.msg)))))),
           h('div', { class: 'row', css: { marginTop: '14px' } }, r.parsed ? btn(`Ingest ${plural(r.parsed, 'event')}`, { class: 'btn pri', onclick: () => go(false) }, 'ingest') : h('span', { class: 'err' }, 'Nothing in this file could be read, so there is nothing to ingest.')));
       } else {
