@@ -90,6 +90,14 @@ p{margin:0}
 label.f{display:block;font-size:12.5px;color:var(--tx2);margin:0 0 6px;font-weight:550}
 input,select,textarea{width:100%;background:var(--well);border:1px solid var(--rule2);color:var(--tx);border-radius:var(--r-sm);padding:10px 12px;font:inherit;margin:0 0 14px}
 textarea{resize:vertical;min-height:72px}
+/* whose alert (shown to administrators) */
+.meta .owner{color:var(--sig);font-weight:600}
+/* password box with a show/hide button */
+.pw{position:relative}
+.pw input{padding-right:46px}
+.pw .eye{position:absolute;right:5px;top:5px;width:34px;height:32px;display:flex;align-items:center;justify-content:center;border:0;border-radius:var(--r-sm);background:none;color:var(--mut);cursor:pointer}
+.pw .eye:hover{color:var(--tx);background:var(--raise)}
+.pw input::-ms-reveal,.pw input::-ms-clear{display:none}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--sig2);box-shadow:0 0 0 3px rgba(48,132,144,.18)}
 select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--mut) 50%),linear-gradient(135deg,var(--mut) 50%,transparent 50%);background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px;background-repeat:no-repeat;padding-right:30px}
 .seg{display:inline-flex;background:var(--well);border:1px solid var(--rule2);border-radius:var(--r-sm);padding:3px;gap:2px}

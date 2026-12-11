@@ -23,9 +23,9 @@ def adm():
     c = mk(); login(c, "a@x.io"); return c
 
 # ---- accounts ----
-def test_first_account_is_admin_later_ones_are_viewers(adm):
+def test_first_account_is_admin_later_ones_are_analysts(adm):
     assert mk().get("/api/session").json() == {"user": None, "first": False, "signup": True}
-    r = signup("b@x.io", name="  Sibgha   Akhtar "); assert r.status_code == 200 and r.json()["role"] == "viewer" and r.json()["name"] == "Sibgha Akhtar"
+    r = signup("b@x.io", name="  Sibgha   Akhtar "); assert r.status_code == 200 and r.json()["role"] == "analyst" and r.json()["name"] == "Sibgha Akhtar"
     assert signup("B@X.io").status_code == 400                                   # duplicate (case-insensitive)
     assert signup("not-an-email").status_code == 400 and signup("c@x.io", pw="short").status_code == 400
     assert mk().post("/api/signup", json={"email": "c@x.io", "password": PW}).status_code == 400    # name required
@@ -108,7 +108,9 @@ def test_timestamps_normalised():
 
 # ---- roles ----
 def test_viewer_cannot_upload_or_approve(adm):
-    v = mk(); login(v, "b@x.io")                                                  # signed up earlier: viewer
+    b = next(u for u in adm.get("/api/users").json() if u["email"] == "b@x.io")
+    assert adm.post(f"/api/users/{b['id']}/role", json={"role": "viewer"}).status_code == 200
+    v = mk(); login(v, "b@x.io")
     assert up(v, "e.json", EVE).status_code == 403 and v.get("/api/alerts").status_code == 200
     assert v.post("/api/agent/ask", json={"question": "top attackers"}).status_code == 200
     assert v.post("/api/agent/triage").status_code == 403 and v.get("/api/users").status_code == 403
@@ -224,3 +226,41 @@ def test_lockout_after_five_failures(adm):
     for _ in range(5): assert mk().post("/api/login", json={"email": "lock@x.io", "password": "wrong password!!"}).status_code == 401
     r = mk().post("/api/login", json={"email": "lock@x.io", "password": PW}); assert r.status_code == 401 and "locked" in r.json()["detail"]
     assert next(u for u in adm.get("/api/users").json() if u["email"] == "lock@x.io")["locked"] is True
+
+
+# ---- each person sees only their own data; administrators see everyone's ----
+def test_users_see_only_their_own_data(adm):
+    for e in ("iso1@x.io", "iso2@x.io"): assert signup(e).json()["role"] == "analyst"
+    u1, u2 = mk(), mk(); login(u1, "iso1@x.io"); login(u2, "iso2@x.io")
+    assert u1.get("/api/alerts").json() == [] and u1.get("/api/kpis").json()["events"] == 0 and u1.get("/api/files").json() == []
+    assert u1.post("/api/iocs", json={"value": "5.188.86.172"}).status_code == 200
+    assert u2.post("/api/iocs", json={"value": "5.188.86.172"}).status_code == 200      # same indicator, separate watchlists
+    assert u1.post("/api/iocs", json={"value": "5.188.86.172"}).status_code == 400
+    files = dict(sample_logs.build())
+    assert up(u1, "auth.log", files["sample-auth.log"]).status_code == 200
+    a1 = u1.get("/api/alerts").json(); assert a1 and all(a["owner"] == "iso1@x.io" for a in a1)
+    assert u2.get("/api/alerts").json() == [] and u2.get("/api/files").json() == [] and u2.get("/api/kpis").json()["events"] == 0
+    aid = a1[0]["id"]
+    for path in (f"/api/alerts/{aid}",): assert u2.get(path).status_code == 404
+    for path, body in ((f"/api/alerts/{aid}/status", {"status": "closed"}), (f"/api/alerts/{aid}/notes", {"body": "x"}), (f"/api/alerts/{aid}/propose", {"type": "block_ip"})):
+        assert u2.post(path, json=body).status_code == 404
+    assert u1.post(f"/api/alerts/{aid}/assign", json={"assignee": "iso2@x.io"}).status_code == 403
+    assert u1.post(f"/api/alerts/{aid}/assign", json={"assignee": "iso1@x.io"}).status_code == 200
+    i = u1.post(f"/api/alerts/{aid}/propose", json={"type": "block_ip"}).json()["id"]
+    assert all(a["id"] != i for a in u2.get("/api/actions").json())
+    assert u2.post(f"/api/actions/{i}/approve", json={"password": PW}).status_code == 404 and u2.post(f"/api/actions/{i}/reject").status_code == 404
+    assert u2.get(f"/api/actions/{i}/preview").status_code == 404
+    assert "no alert" in u2.post("/api/agent/ask", json={"question": f"alert #{aid}"}).json()["answer"].lower()
+    assert "does not appear" in u2.post("/api/agent/ask", json={"question": "tell me about 185.220.101.47"}).json()["answer"]
+    assert u2.get("/api/overview").json()["posture"]["level"] == "calm"
+    assert all(e["actor"] == "iso2@x.io" for e in u2.get("/api/audit").json())
+    iocs2 = u2.get("/api/iocs").json(); assert len(iocs2) == 1 and iocs2[0]["added_by"] == "iso2@x.io"
+    assert u2.delete(f"/api/iocs/{u1.get('/api/iocs').json()[0]['id']}").status_code == 404
+    # the same file uploaded by someone else becomes their own, separate alerts
+    assert up(u2, "auth.log", files["sample-auth.log"]).status_code == 200
+    a2 = u2.get("/api/alerts").json(); assert a2 and not {a["id"] for a in a2} & {a["id"] for a in a1}
+    # administrators see everyone's data and can act on it
+    all_ids = {a["id"] for a in adm.get("/api/alerts").json()}; assert {a["id"] for a in a1 + a2} <= all_ids
+    assert adm.get(f"/api/alerts/{aid}").json()["alert"]["owner"] == "iso1@x.io"
+    assert any(e["actor"] == "iso1@x.io" for e in adm.get("/api/audit").json())
+    assert adm.post(f"/api/actions/{i}/reject").status_code == 200

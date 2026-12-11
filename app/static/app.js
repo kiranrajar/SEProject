@@ -28,6 +28,8 @@ const $ = (q, r = document) => r.querySelector(q);
 
 const ICONS = {
   overview: 'M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z',
+  eyeoff: 'M3 3l18 18M10.6 5.1A10 10 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3.2 4.1M6.6 6.6C3.9 8.3 2 12 2 12s3.5 7 10 7a9.7 9.7 0 005.4-1.6M9.9 9.9a3 3 0 004.2 4.2',
   alerts: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM12 8v5M12 16h.01',
   agent: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z',
   ingest: 'M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3',
@@ -43,6 +45,15 @@ const ICONS = {
   disable_user: 'M15 20v-1a4 4 0 00-4-4H7a4 4 0 00-4 4v1M9 11a4 4 0 100-8 4 4 0 000 8zM17 8l4 4M21 8l-4 4',
   download: 'M12 4v12M7 11l5 5 5-5M4 20h16', key: 'M15 7a4 4 0 11-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0115 7zM16.5 9.5h.01',
 };
+// A password box with a show/hide button. The input keeps its name, so form code reads it as before.
+function pwBox(inp) {
+  const b = h('button', { type: 'button', class: 'eye', title: 'Show password', 'aria-label': 'Show password', 'aria-pressed': 'false' }, icon('eye', 18));
+  b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password';
+    b.replaceChildren(icon(show ? 'eyeoff' : 'eye', 18)); const t = show ? 'Hide password' : 'Show password';
+    b.title = t; b.setAttribute('aria-label', t); b.setAttribute('aria-pressed', String(show)); inp.focus(); };
+  return h('div', { class: 'pw' }, inp, b);
+}
+const pwInput = attrs => pwBox(h('input', { ...attrs, type: 'password' }));
 const icon = (n, size = 18) => s('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, s('path', { d: ICONS[n] || '' }));
 const logo = (size = 24) => s('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': 'true' },
   s('rect', { x: 1.5, y: 1.5, width: 29, height: 29, rx: 8, fill: '#0b1f2c', stroke: '#24485c' }),
@@ -159,13 +170,13 @@ function signupView() {
     } catch (x) { err.append(errBox(x.message)); busy(b, false); }
   } },
     h('h2', {}, authState.first ? 'Create the first account' : 'Create your account'),
-    h('p', { class: 'lead' }, authState.first ? 'You are the first person here, so this account becomes the administrator.' : 'New accounts start with view-only access. An administrator can give you more.'),
+    h('p', { class: 'lead' }, authState.first ? 'You are the first person here, so this account becomes the administrator.' : 'Your account is private: you see only the logs you upload and the alerts found in them.'),
     h('label', { class: 'f', for: 'n' }, 'Full name'), h('input', { id: 'n', name: 'n', required: true, autocomplete: 'name', maxlength: 80 }),
     h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'email' }),
-    h('label', { class: 'f', for: 'p' }, 'Password'), h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password',
-      oninput: () => { const l = f.p.value.length, sc = l >= 20 ? 3 : l >= 16 ? 2 : l >= 12 ? 1 : 0; meter.className = 'meter m' + sc; hint.textContent = ['At least 12 characters. A short phrase is easiest to remember.', 'Good. Longer is even better.', 'Strong.', 'Very strong.'][sc]; } }),
+    h('label', { class: 'f', for: 'p' }, 'Password'), pwBox(h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password',
+      oninput: () => { const l = f.p.value.length, sc = l >= 20 ? 3 : l >= 16 ? 2 : l >= 12 ? 1 : 0; meter.className = 'meter m' + sc; hint.textContent = ['At least 12 characters. A short phrase is easiest to remember.', 'Good. Longer is even better.', 'Strong.', 'Very strong.'][sc]; } })),
     meter, hint,
-    h('label', { class: 'f', for: 'p2', css: { marginTop: '14px' } }, 'Confirm password'), h('input', { id: 'p2', name: 'p2', type: 'password', required: true, autocomplete: 'new-password' }),
+    h('label', { class: 'f', for: 'p2', css: { marginTop: '14px' } }, 'Confirm password'), pwInput({ id: 'p2', name: 'p2', required: true, autocomplete: 'new-password' }),
     err, btn('Create account', { type: 'submit', class: 'btn pri' }),
     authState.first ? null : switchLink('Already have an account?', 'Sign in', () => loginView()));
   authShell(f); setTimeout(() => f.n.focus(), 30);
@@ -180,7 +191,7 @@ function loginView(o = {}) {
     h('h2', {}, 'Sign in'), h('p', { class: 'lead' }, 'Welcome back. Sign in with your email and password.'),
     o.notice ? h('div', { class: 'notice' }, icon('check', 16), o.notice) : null,
     h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'username', value: o.email || null }),
-    h('label', { class: 'f', for: 'p' }, 'Password'), h('input', { id: 'p', name: 'p', type: 'password', required: true, autocomplete: 'current-password' }),
+    h('label', { class: 'f', for: 'p' }, 'Password'), pwInput({ id: 'p', name: 'p', required: true, autocomplete: 'current-password' }),
     err, btn('Sign in', { type: 'submit', class: 'btn pri' }),
     authState.signup ? switchLink('New to RiskByte?', 'Create an account', () => signupView()) : h('p', { class: 'switch mut' }, 'Need access? Ask an administrator to add you.'));
   authShell(f); setTimeout(() => (o.email ? f.p : f.e).focus(), 30);
@@ -194,9 +205,9 @@ function changePassword() {
     try { await api('/account/password', { method: 'POST', body: { current: f.c.value, new: f.n.value } }); close(); toast('Password changed. Other devices were signed out.'); }
     catch (x) { err.append(errBox(x.message)); b.disabled = false; }
   } },
-    h('label', { class: 'f' }, 'Current password'), h('input', { name: 'c', type: 'password', required: true, autocomplete: 'current-password' }),
-    h('label', { class: 'f' }, 'New password, at least 12 characters'), h('input', { name: 'n', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
-    h('label', { class: 'f' }, 'Confirm new password'), h('input', { name: 'n2', type: 'password', required: true, autocomplete: 'new-password' }),
+    h('label', { class: 'f' }, 'Current password'), pwInput({ name: 'c', required: true, autocomplete: 'current-password' }),
+    h('label', { class: 'f' }, 'New password, at least 12 characters'), pwInput({ name: 'n', required: true, minlength: 12, autocomplete: 'new-password' }),
+    h('label', { class: 'f' }, 'Confirm new password'), pwInput({ name: 'n2', required: true, autocomplete: 'new-password' }),
     err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Change password', { type: 'submit', class: 'btn pri' })));
   close = modal('Change password', f);
 }
@@ -346,7 +357,8 @@ function alertItem(a, sel, onclick) {
     h('span', { class: 'riskn ' + riskClass(a.risk), title: 'Risk score' }, a.risk),
     h('span', { css: { minWidth: 0 } }, h('div', { class: 'tt' }, a.title),
       h('div', { class: 'meta' }, h('span', {}, '#' + a.id), a.src_ip ? h('span', { class: 'mono' }, a.src_ip) : null, a.technique && a.technique.name ? h('span', {}, a.technique.name) : null,
-        a.count > 1 ? h('span', {}, plural(a.count, 'event')) : null, a.assignee ? h('span', {}, '→ ' + a.assignee.split('@')[0]) : null)),
+        a.count > 1 ? h('span', {}, plural(a.count, 'event')) : null, a.assignee ? h('span', {}, '→ ' + a.assignee.split('@')[0]) : null,
+        me && me.role === 'admin' && a.owner && a.owner !== me.email ? h('span', { class: 'owner', title: 'Uploaded by ' + a.owner }, a.owner.split('@')[0]) : null)),
     h('span', { class: 'row', css: { gap: '8px', justifyContent: 'flex-end' } }, sevChip(a.severity), a.status !== 'open' ? h('span', { class: 'st ' + a.status }, a.status) : null));
 }
 
@@ -406,6 +418,7 @@ async function detail(box, id) {
         a.src_ip ? h('span', {}, 'Source ', h('span', { class: 'mono tx2' }, a.src_ip)) : null,
         a.technique ? h('span', {}, `${a.technique.id}${a.technique.name ? ' ' + a.technique.name : ''}${a.technique.tactic ? ' (' + a.technique.tactic + ')' : ''}`) : null,
         h('span', {}, `First seen ${ago(a.first_seen)}, last ${ago(a.last_seen)}`),
+        me.role === 'admin' && a.owner && a.owner !== me.email ? h('span', {}, `Belongs to ${a.owner}`) : null,
         h('span', {}, a.assignee ? `Assigned to ${a.assignee}` : 'Unassigned'),
         edit ? h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => { try { await api(`/alerts/${id}/assign`, { method: 'POST', body: { assignee: a.assignee === me.email ? '' : me.email } }); reload(); } catch (x) { toast(x.message, true); } } }, a.assignee === me.email ? 'Unassign me' : 'Assign to me') : null)),
     h('div', { class: 'sect' }, h('div', { class: 'verdict' }, ring(d.risk),
@@ -531,7 +544,7 @@ async function pResponse(el, arg) {
       catch (x) { err.append(errBox(x.message === 'Password confirmation failed' ? 'That password is not right. Try again.' : x.message)); b.disabled = false; code.select(); }
     } },
       h('p', { class: 'tx2', css: { marginBottom: '14px' } }, `${ACT[a.type]} `, h('span', { class: 'mono' }, a.target), ` for alert #${a.alert_id}. Re-enter your password to confirm this decision.`),
-      code, err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Approve', { type: 'submit', class: 'btn pri' }, 'check')));
+      pwBox(code), err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Approve', { type: 'submit', class: 'btn pri' }, 'check')));
     close = modal('Approve response', f);
   };
   const list = rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'tbl' },
@@ -609,12 +622,12 @@ async function pTeam(el) {
     } },
       h('label', { class: 'f' }, 'Full name'), h('input', { name: 'nm', required: true, maxlength: 80 }),
       h('label', { class: 'f' }, 'Email'), h('input', { name: 'e', type: 'email', required: true }),
-      h('label', { class: 'f' }, 'Temporary password, at least 12 characters'), h('input', { name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password' }),
+      h('label', { class: 'f' }, 'Temporary password, at least 12 characters'), pwInput({ name: 'p', required: true, minlength: 12, autocomplete: 'new-password' }),
       h('label', { class: 'f' }, 'Role'), h('select', { name: 'r' }, h('option', { value: 'analyst' }, 'Analyst: triage, propose and approve'), h('option', { value: 'viewer' }, 'Viewer: read only'), h('option', { value: 'admin' }, 'Admin: everything, including the team')),
       err, h('div', { class: 'row' }, btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Add teammate', { type: 'submit', class: 'btn pri' })));
     close = modal('Add a teammate', f);
   };
-  el.append(h('div', { class: 'banner', css: { marginBottom: '18px' } }, icon('team', 18), h('span', {}, 'People can create their own account from the sign-in page. New accounts start as viewers (read-only). Change a role here to let someone upload logs and approve actions.')),
+  el.append(h('div', { class: 'banner', css: { marginBottom: '18px' } }, icon('team', 18), h('span', {}, 'People create their own accounts from the sign-in page. Each person sees only the logs they upload and the alerts, actions and watchlist that come from them; administrators see everyone\'s. Make someone a viewer to stop them uploading, or an administrator to let them see all data.')),
     h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Team'), h('span', { class: 'spacer' }), btn('Add teammate', { class: 'btn pri', onclick: invite }, 'team')),
     h('table', { class: 'tbl team' }, h('thead', {}, h('tr', {}, ['Member', 'Role', 'Status', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, users.map(u => {

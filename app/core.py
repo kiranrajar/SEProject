@@ -238,23 +238,23 @@ def detect(evs, iocs=()):
             for i in pm.values(): add("port_scan", f"Port scan: {len(pm)} ports probed", 2, "T1046", ip, i)
     return list(out.values())
 
-def ingest(file_id, evs):
-    """Store events, run detections, dedupe into alerts. Returns (new alert count, ids of alerts created or updated)."""
+def ingest(file_id, evs, owner):
+    """Store one person's events, run detections and merge into that person's alerts. Returns (new alert count, ids touched)."""
     touched, new = [], 0
-    iocs = [r["value"] for r in q("select value from iocs")]
+    iocs = [r["value"] for r in q("select value from iocs where added_by=?", (owner,))]
     now = time.time()
     with db.tx() as t:
-        ids = t.insert_many("events", ["file_id", "ts", "t", "source", "src_ip", "dst_ip", "dport", "usr", "etype", "msg", "raw"],
+        ids = t.insert_many("events", ["file_id", "ts", "t", "source", "src_ip", "dst_ip", "dport", "usr", "etype", "msg", "raw", "owner"],
                             [(file_id, e["ts"], to_epoch(e["ts"], now), e["source"], e["src_ip"], e["dst_ip"], str(e.get("dport") or ""), e["usr"], e["etype"],
-                              e["msg"][:1000], e["raw"][:4000]) for e in evs])
+                              e["msg"][:1000], e["raw"][:4000], owner) for e in evs])
         links = []
         for a in detect(evs, iocs):
-            r = t.q("select id from alerts where dkey=? and status!='closed'", (a["key"],), one=True)
+            r = t.q("select id from alerts where dkey=? and owner=? and status!='closed'", (a["key"], owner), one=True)
             if r:
                 aid = r["id"]; t.x("update alerts set count=count+?, last_seen=?, severity=GREATEST(severity,?) where id=?", (len(a["idx"]), now, a["severity"], aid))
             else:
-                aid = t.x("insert into alerts(rule,title,severity,mitre,dkey,src_ip,count,first_seen,last_seen,target_user,target_host) values(?,?,?,?,?,?,?,?,?,?,?)",
-                          (a["rule"], a["title"], a["severity"], a["mitre"], a["key"], a["src_ip"], len(a["idx"]), now, now, a["user"], a["host"])); new += 1
+                aid = t.x("insert into alerts(rule,title,severity,mitre,dkey,src_ip,count,first_seen,last_seen,target_user,target_host,owner) values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (a["rule"], a["title"], a["severity"], a["mitre"], a["key"], a["src_ip"], len(a["idx"]), now, now, a["user"], a["host"], owner)); new += 1
             links += [(aid, ids[i]) for i in a["idx"][:200]]
             touched.append(aid)
         if links: t.insert_many("alert_events", ["alert_id", "event_id"], links, returning=False)

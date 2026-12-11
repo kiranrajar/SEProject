@@ -133,25 +133,28 @@ SQLITE_SCHEMA = """
 create table if not exists users(id integer primary key, email text unique, pw text, totp text default '', role text, fails int default 0, locked real default 0, last_code text default '', last_step text default '', recovery text default '[]', created real default 0, name text default '');
 create table if not exists sessions(id text primary key, user_id int, created real, last real, csrf text);
 create table if not exists files(id integer primary key, name text, sha text, fmt text, parsed int, failed int, uploader text, ts real);
-create table if not exists events(id integer primary key, file_id int, ts text, t real default 0, source text, src_ip text, dst_ip text, dport text default '', usr text, etype text, msg text, raw text);
+create table if not exists events(id integer primary key, file_id int, ts text, t real default 0, source text, src_ip text, dst_ip text, dport text default '', usr text, etype text, msg text, raw text, owner text default '');
 create table if not exists alerts(id integer primary key, rule text, title text, severity int, mitre text, dkey text, src_ip text, status text default 'open', count int default 1, first_seen real, last_seen real,
-  risk int default 0, verdict text default '', summary text default '', assignee text default '', target_user text default '', target_host text default '');
+  risk int default 0, verdict text default '', summary text default '', assignee text default '', target_user text default '', target_host text default '', owner text default '');
 create table if not exists alert_events(alert_id int, event_id int);
-create table if not exists actions(id integer primary key, alert_id int, type text, target text, state text, proposed_by text, approved_by text, ts real, reason text default '');
+create table if not exists actions(id integer primary key, alert_id int, type text, target text, state text, proposed_by text, approved_by text, ts real, reason text default '', owner text default '');
 create table if not exists notes(id integer primary key, alert_id int, author text, body text, ts real);
-create table if not exists iocs(id integer primary key, value text unique, kind text, note text, added_by text, ts real);
+create table if not exists iocs(id integer primary key, value text, kind text, note text, added_by text, ts real);
 create table if not exists audit(id integer primary key, ts int, actor text, action text, detail text, prev text, hash text, sig text);
 create table if not exists meta(k text primary key, v text);
 create index if not exists ix_ae on alert_events(alert_id);
 create index if not exists ix_ev_src on events(src_ip);
 create index if not exists ix_ev_t on events(t);
+create index if not exists ix_ev_owner on events(owner);
+create index if not exists ix_alerts_owner on alerts(owner);
 create trigger if not exists audit_no_update before update on audit begin select raise(abort,'append-only'); end;
 create trigger if not exists audit_no_delete before delete on audit begin select raise(abort,'append-only'); end;
 """
 SQLITE_MIGRATIONS = [("events", "t", "real default 0"), ("events", "dport", "text default ''"), ("alerts", "risk", "int default 0"),
                      ("alerts", "verdict", "text default ''"), ("alerts", "summary", "text default ''"), ("alerts", "assignee", "text default ''"),
                      ("alerts", "target_user", "text default ''"), ("alerts", "target_host", "text default ''"), ("actions", "reason", "text default ''"),
-                     ("users", "created", "real default 0"), ("users", "name", "text default ''")]
+                     ("users", "created", "real default 0"), ("users", "name", "text default ''"),
+                     ("events", "owner", "text default ''"), ("alerts", "owner", "text default ''"), ("actions", "owner", "text default ''")]
 PG_SCHEMA = [
     "create table if not exists users(id bigserial primary key, email text unique, pw text, totp text default '', role text, fails int default 0, locked double precision default 0, last_code text default '', last_step text default '', recovery text default '[]', created double precision default 0, name text default '')",
     "create table if not exists sessions(id text primary key, user_id bigint, created double precision, last double precision, csrf text)",
@@ -165,6 +168,12 @@ PG_SCHEMA = [
     "create table if not exists audit(id bigserial primary key, ts bigint, actor text, action text, detail text, prev text, hash text, sig text)",
     "create table if not exists meta(k text primary key, v text)",
     "alter table users add column if not exists name text default ''",
+    "alter table events add column if not exists owner text default ''",
+    "alter table alerts add column if not exists owner text default ''",
+    "alter table actions add column if not exists owner text default ''",
+    "alter table iocs drop constraint if exists iocs_value_key",
+    "create index if not exists ix_ev_owner on events(owner)",
+    "create index if not exists ix_alerts_owner on alerts(owner)",
     "create index if not exists ix_ae on alert_events(alert_id)",
     "create index if not exists ix_ev_src on events(src_ip)",
     "create index if not exists ix_ev_t on events(t)",
@@ -172,6 +181,14 @@ PG_SCHEMA = [
     """create or replace function rb_audit_append_only() returns trigger language plpgsql as $$ begin raise exception 'append-only'; end $$""",
     "drop trigger if exists audit_no_update on audit",
     "create trigger audit_no_update before update or delete on audit for each row execute function rb_audit_append_only()",
+]
+
+
+# Rows written before per-user data existed get their owner from the person who uploaded the file.
+BACKFILL = [
+    "update events set owner=coalesce((select f.uploader from files f where f.id=events.file_id),'') where owner=''",
+    "update alerts set owner=coalesce((select e.owner from alert_events ae join events e on e.id=ae.event_id where ae.alert_id=alerts.id limit 1),'') where owner=''",
+    "update actions set owner=coalesce((select a.owner from alerts a where a.id=actions.alert_id),'') where owner=''",
 ]
 
 
@@ -185,7 +202,7 @@ def init(sqlite_path):
             with c.transaction():
                 with c.cursor() as cur:
                     cur.execute("select pg_advisory_xact_lock(424201)")          # two cold starts must not race on DDL
-                    for stmt in PG_SCHEMA: cur.execute(stmt)
+                    for stmt in PG_SCHEMA + BACKFILL: cur.execute(stmt)
             return
         c = _sqlite()
         try:
@@ -193,7 +210,13 @@ def init(sqlite_path):
                 if c.execute("select 1 from sqlite_master where type='table' and name=?", (t,)).fetchone():
                     cols = {r[1] for r in c.execute(f"pragma table_info({t})")}
                     if col not in cols: c.execute(f"alter table {t} add column {col} {typ}")
-            c.executescript(SQLITE_SCHEMA); c.commit()
+            old = c.execute("select sql from sqlite_master where type='table' and name='iocs'").fetchone()
+            if old and "unique" in old[0].lower():                              # watchlists are per user now: drop the global unique value
+                c.executescript("alter table iocs rename to iocs_old; create table iocs(id integer primary key, value text, kind text, note text, added_by text, ts real);"
+                                "insert into iocs select id, value, kind, note, added_by, ts from iocs_old; drop table iocs_old;")
+            c.executescript(SQLITE_SCHEMA)
+            for stmt in BACKFILL: c.execute(stmt)
+            c.commit()
         finally: c.close()
 
 
