@@ -55,10 +55,7 @@ function pwBox(inp) {
 }
 const pwInput = attrs => pwBox(h('input', { ...attrs, type: 'password' }));
 const icon = (n, size = 18) => s('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, s('path', { d: ICONS[n] || '' }));
-const logo = (size = 24) => s('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': 'true' },
-  s('rect', { x: 1.5, y: 1.5, width: 29, height: 29, rx: 8, fill: '#0b1f2c', stroke: '#24485c' }),
-  s('rect', { x: 7, y: 7, width: 8, height: 8, rx: 2, fill: '#5895a7' }), s('rect', { x: 17, y: 7, width: 8, height: 8, rx: 2, fill: '#308490' }),
-  s('rect', { x: 7, y: 17, width: 8, height: 8, rx: 2, fill: '#24546c' }), s('rect', { x: 17, y: 17, width: 8, height: 8, rx: 2, fill: '#4fb3bf' }));
+const logo = (size = 24) => h('img', { src: 'logo.png', width: size, height: size, alt: '', class: 'logo', 'aria-hidden': 'true' });
 
 // ---------- state & API ----------
 const root = document.getElementById('app');
@@ -132,7 +129,7 @@ function authShell(content) {
   const point = (ic, title, text) => h('li', {}, h('span', { class: 'pt-ic' }, icon(ic, 18)), h('div', {}, h('b', {}, title), h('span', {}, text)));
   root.replaceChildren(h('div', { class: 'auth' },
     h('aside', { class: 'auth-side' },
-      h('div', { class: 'brand' }, logo(28), 'RiskByte'),
+      h('div', { class: 'brand' }, logo(40), 'RiskByte'),
       h('div', { class: 'auth-pitch' },
         h('h1', {}, 'Security operations, explained.'),
         h('p', {}, 'Upload your logs and RiskByte finds the attacks in them, explains each one with evidence, and helps your team decide what to do next.'),
@@ -141,7 +138,7 @@ function authShell(content) {
           point('agent', 'Explains every alert', 'Risk score, MITRE ATT&CK technique, evidence and recommended steps.'),
           point('audit', 'Keeps a signed record', 'Every decision is written to a tamper-evident audit trail.'))),
       h('p', { class: 'mut small' }, 'Software Engineering project, Salim Habib University')),
-    h('main', { class: 'auth-form' }, h('div', { class: 'box' }, h('div', { class: 'brand mob' }, logo(26), 'RiskByte'), content))));
+    h('main', { class: 'auth-form' }, h('div', { class: 'box' }, h('div', { class: 'brand mob' }, logo(36), 'RiskByte'), content))));
 }
 function configView(msg) {
   authShell(h('div', {},
@@ -236,7 +233,7 @@ function render() {
   const P = PAGES[page] && (!PAGES[page][3] || can(PAGES[page][3])) ? PAGES[page] : PAGES.overview;
   const key = Object.keys(PAGES).find(k => PAGES[k] === P);
   const rail = h('nav', { class: 'rail', 'aria-label': 'Main' },
-    h('div', { class: 'brand' }, logo(26), 'RiskByte'),
+    h('div', { class: 'brand' }, logo(32), 'RiskByte'),
     Object.entries(PAGES).filter(([, v]) => !v[3] || can(v[3])).map(([k, v]) => h('a', { class: 'navi' + (k === key ? ' on' : ''), href: '#/' + k, 'aria-current': k === key ? 'page' : null },
       icon(v[1]), v[0], k === 'alerts' ? h('span', { class: 'badge', id: 'b-alerts' }, counts.open || '') : k === 'response' ? h('span', { class: 'badge' + (counts.pending ? ' hot' : ''), id: 'b-resp' }, counts.pending || '') : null)),
     h('div', { class: 'grow' }),

@@ -27,7 +27,8 @@ p{margin:0}
 .shell{display:grid;grid-template-columns:236px 1fr;min-height:100vh}
 .rail{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:4px;padding:20px 14px;border-right:1px solid var(--rule);background:rgba(6,22,32,.72);backdrop-filter:blur(10px)}
 .brand{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;font:650 18px var(--disp);letter-spacing:-.02em;color:var(--tx)}
-.brand svg{flex:none}
+.brand svg,.brand .logo{flex:none;object-fit:contain}
+.logo{filter:brightness(1.45) saturate(1.1) drop-shadow(0 0 6px rgba(79,179,191,.25))}
 .navi{display:flex;align-items:center;gap:11px;padding:9px 10px;border-radius:var(--r-sm);color:var(--tx2);font-weight:500;border:0;background:none;width:100%;text-align:left;cursor:pointer;font:inherit}
 .navi:hover{background:var(--raise);color:var(--tx);text-decoration:none}
 .navi.on{background:linear-gradient(90deg,rgba(79,179,191,.16),rgba(79,179,191,.04));color:#fff}
