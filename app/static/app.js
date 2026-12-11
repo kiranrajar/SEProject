@@ -45,9 +45,9 @@ const ICONS = {
 };
 const icon = (n, size = 18) => s('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, s('path', { d: ICONS[n] || '' }));
 const logo = (size = 24) => s('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': 'true' },
-  s('rect', { x: 1.5, y: 1.5, width: 29, height: 29, rx: 8, fill: '#0f182a', stroke: '#2a3a58' }),
-  s('rect', { x: 7, y: 7, width: 8, height: 8, rx: 2, fill: '#86a8ff' }), s('rect', { x: 17, y: 7, width: 8, height: 8, rx: 2, fill: '#86a8ff', opacity: .55 }),
-  s('rect', { x: 7, y: 17, width: 8, height: 8, rx: 2, fill: '#86a8ff', opacity: .55 }), s('rect', { x: 17, y: 17, width: 8, height: 8, rx: 2, fill: '#f2547a' }));
+  s('rect', { x: 1.5, y: 1.5, width: 29, height: 29, rx: 8, fill: '#0b1f2c', stroke: '#24485c' }),
+  s('rect', { x: 7, y: 7, width: 8, height: 8, rx: 2, fill: '#5895a7' }), s('rect', { x: 17, y: 7, width: 8, height: 8, rx: 2, fill: '#308490' }),
+  s('rect', { x: 7, y: 17, width: 8, height: 8, rx: 2, fill: '#24546c' }), s('rect', { x: 17, y: 17, width: 8, height: 8, rx: 2, fill: '#4fb3bf' }));
 
 // ---------- state & API ----------
 const root = document.getElementById('app');
@@ -265,12 +265,12 @@ function timeline(data) {
   if (!n) return h('div', { class: 'empty' }, 'No timestamps to chart yet.');
   const max = Math.max(1, ...data.map(d => d.events)), bw = (W - pl) / n, y = v => pt + (H - pt - pb) * (1 - v / max);
   const g = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Events over time, with events tied to alerts highlighted' });
-  [0, .5, 1].forEach(f => { const v = Math.round(max * f); g.append(s('line', { x1: pl, x2: W, y1: y(v), y2: y(v), stroke: '#1f2c44' }), s('text', { x: pl - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'ax' }, v)); });
+  [0, .5, 1].forEach(f => { const v = Math.round(max * f); g.append(s('line', { x1: pl, x2: W, y1: y(v), y2: y(v), stroke: '#1a3546' }), s('text', { x: pl - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'ax' }, v)); });
   data.forEach((d, i) => {
     const x = pl + i * bw + 1.5, w = Math.max(2, bw - 3);
     const grp = s('g', { onmousemove: e => showTip(e, `${when(d.t)}\n${plural(d.events, 'event')}, ${d.flagged} tied to alerts`), onmouseleave: hideTip });
     grp.append(s('rect', { x: x - 1.5, y: pt, width: bw, height: H - pt - pb, fill: 'transparent' }));
-    if (d.events) grp.append(s('rect', { x, y: y(d.events), width: w, height: Math.max(1, H - pb - y(d.events)), rx: 2, fill: '#33466c' }));
+    if (d.events) grp.append(s('rect', { x, y: y(d.events), width: w, height: Math.max(1, H - pb - y(d.events)), rx: 2, fill: '#2b5163' }));
     if (d.flagged) grp.append(s('rect', { x, y: y(d.flagged), width: w, height: Math.max(2, H - pb - y(d.flagged)), rx: 2, fill: '#f08b4c' }));
     g.append(grp);
   });
@@ -279,9 +279,9 @@ function timeline(data) {
   return h('div', { class: 'chart' }, g);
 }
 function ring(v) {
-  const r = 50, c = 2 * Math.PI * r, col = ['', '#8fb3d9', '#e6c15a', '#f08b4c', '#f2547a'][v >= 80 ? 4 : v >= 55 ? 3 : v >= 30 ? 2 : 1];
+  const r = 50, c = 2 * Math.PI * r, col = ['', '#7fa9bf', '#e6c15a', '#f08b4c', '#f2547a'][v >= 80 ? 4 : v >= 55 ? 3 : v >= 30 ? 2 : 1];
   return h('div', { class: 'ring' }, s('svg', { width: 118, height: 118, viewBox: '0 0 118 118', 'aria-hidden': 'true' },
-    s('circle', { cx: 59, cy: 59, r, fill: 'none', stroke: '#1f2c44', 'stroke-width': 8 }),
+    s('circle', { cx: 59, cy: 59, r, fill: 'none', stroke: '#1a3546', 'stroke-width': 8 }),
     s('circle', { cx: 59, cy: 59, r, fill: 'none', stroke: col, 'stroke-width': 8, 'stroke-linecap': 'round', 'stroke-dasharray': `${c * v / 100} ${c}`, transform: 'rotate(-90 59 59)' })),
     h('div', { class: 'v' }, h('b', { class: riskClass(v) }, v), h('span', {}, 'risk / 100')));
 }
