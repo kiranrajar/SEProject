@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
-from . import core as C, agent as A, db
+from . import core as C, agent as A, db, billing as B
 from .core import q, x, audit
 
 C.init()
@@ -43,8 +43,15 @@ def session(request, role):
     if now - s["last"] > 30: x("update sessions set last=? where id=?", (now, s["id"]))     # sliding idle timeout, without a write on every request
     return dict(s)
 
-def api(path, methods=("GET",), role=None):
-    """Register a JSON endpoint. fn(request, session, body) may be sync (runs in a thread) or async."""
+NEED_PLAN = "Your organisation needs an active RiskByte subscription to use this. An administrator can choose a plan on the Subscription page."
+def paid_session(request, role):
+    s = session(request, role)
+    if not B.is_active(): raise HTTPException(402, NEED_PLAN)
+    return s
+
+def api(path, methods=("GET",), role=None, paid=True):
+    """Register a JSON endpoint. fn(request, session, body) may be sync (runs in a thread) or async.
+    Signed-in endpoints also need an active subscription unless paid=False (account, sign-out and subscription pages)."""
     def deco(fn):
         async def endpoint(request: Request):
             body = {}
@@ -52,7 +59,7 @@ def api(path, methods=("GET",), role=None):
                 try: body = await request.json()
                 except Exception: raise HTTPException(400, "Request body must be valid JSON")
                 if not isinstance(body, dict): raise HTTPException(400, "Request body must be a JSON object")
-            s = await run_in_threadpool(session, request, role) if role else None
+            s = await run_in_threadpool(paid_session if paid else session, request, role) if role else None
             r = await fn(request, s, body) if inspect.iscoroutinefunction(fn) else await run_in_threadpool(fn, request, s, body)
             return r if isinstance(r, Response) else JSONResponse(r)
         ROUTES.append(Route("/api" + path, endpoint, methods=list(methods))); return fn
@@ -94,6 +101,13 @@ def enroll(t, email, password, role, name):
     t.x("insert into users(email,pw,totp,role,recovery,created,name) values(?,?,?,?,?,?,?)", (email, PH.hash(password), "", role, "[]", time.time(), name))
     return {"email": email, "role": role, "name": name}
 
+def seats(t):
+    try: B.seat_check(t)
+    except PermissionError as e: raise HTTPException(403, str(e))
+
+def sub_summary():
+    st = B.state(); return {k: st[k] for k in ("active", "status", "plan_name", "days_left", "expires")}
+
 def password_ok(u, pw):
     try: return bool(u) and PH.verify(u["pw"], pw or "")
     except Exception: return False
@@ -119,7 +133,9 @@ def signup(r, s, b):
         t.lock(424204)                                                   # two first sign-ups must not both become admin
         first = t.q("select 1 from users limit 1", one=True) is None
         if not first and not SIGNUP_OPEN: raise HTTPException(403, "Sign-up is closed. Ask an administrator to add you.")
+        if not first: seats(t)
         res = enroll(t, email, pw, "admin" if first else "analyst", name)
+        if first: B.start_trial(t)
     audit(res["email"], "signup", f"role={res['role']}")
     return {**res, "first": first}
 
@@ -146,10 +162,11 @@ def session_state(r, s, b):
     first = q("select 1 from users limit 1", one=True) is None
     try: u = session(r, "viewer")
     except HTTPException: return {"user": None, "first": first, "signup": first or SIGNUP_OPEN}
-    return {"user": {"email": u["email"], "name": u["name"] or u["email"].split("@")[0], "role": u["role"], "csrf": u["csrf"]}, "first": False, "signup": SIGNUP_OPEN}
-@api("/me", role="viewer")
+    return {"user": {"email": u["email"], "name": u["name"] or u["email"].split("@")[0], "role": u["role"], "csrf": u["csrf"]}, "first": False, "signup": SIGNUP_OPEN,
+            "subscription": sub_summary()}
+@api("/me", role="viewer", paid=False)
 def me(r, s, b): return {"email": s["email"], "name": s["name"] or s["email"].split("@")[0], "role": s["role"], "csrf": s["csrf"]}
-@api("/account/password", ["POST"], role="viewer")
+@api("/account/password", ["POST"], role="viewer", paid=False)
 def change_password(r, s, b):
     u = q("select * from users where email=?", (s["email"],), one=True)
     if not password_ok(u, field(b, "current", 256, False)):
@@ -159,7 +176,7 @@ def change_password(r, s, b):
     x("update users set pw=? where id=?", (PH.hash(new), u["id"]))
     x("delete from sessions where user_id=? and id!=?", (u["id"], s["id"]))       # sign out every other device
     audit(s["email"], "password_changed"); return {"ok": True}
-@api("/logout", ["POST"], role="viewer")
+@api("/logout", ["POST"], role="viewer", paid=False)
 def logout(r, s, b):
     x("delete from sessions where id=?", (s["id"],)); audit(s["email"], "logout")
     resp = JSONResponse({"ok": True}); resp.delete_cookie(COOKIE, path="/", secure=not DEV, httponly=True, samesite="strict"); return resp
@@ -174,7 +191,8 @@ def new_user(r, s, b):
     role = field(b, "role", 20, False) or "analyst"
     if role not in LV: raise HTTPException(400, "Role must be admin, analyst or viewer")
     name = clean_name(field(b, "name", 80, False) or field(b, "email").split("@")[0])
-    with db.tx() as t: res = enroll(t, field(b, "email"), field(b, "password", 256), role, name)
+    with db.tx() as t:
+        seats(t); res = enroll(t, field(b, "email"), field(b, "password", 256), role, name)
     audit(s["email"], "user_created", f"{res['email']} as {role}"); return res
 @api("/users/{id:int}/role", ["POST"], role="admin")
 def set_role(r, s, b):
@@ -189,6 +207,31 @@ def del_user(r, s, b):
     if not u: raise HTTPException(404, "User not found")
     if u["email"] == s["email"]: raise HTTPException(400, "You cannot remove your own account")
     x("delete from sessions where user_id=?", (u["id"],)); x("delete from users where id=?", (u["id"],)); audit(s["email"], "user_removed", u["email"]); return {"ok": True}
+
+# ---------- subscription ----------
+@api("/billing", role="viewer", paid=False)
+def billing(r, s, b):
+    st = B.state(); out = {**st, "workspace_id": B.workspace_id(), "plans": B.plan_list(), "currency": B.CURRENCY, "payment_mode": B.mode()}
+    if s["role"] == "admin": out.update(orders=B.orders(), instructions=B.instructions())
+    return out
+def _billing_call(fn, *a):
+    try: return fn(*a)
+    except LookupError as e: raise HTTPException(404, str(e))
+    except PermissionError as e: raise HTTPException(403, str(e))
+    except ValueError as e: raise HTTPException(400, str(e))
+@api("/billing/orders", ["POST"], role="admin", paid=False)
+def billing_order(r, s, b): return _billing_call(B.create_order, field(b, "plan", 20), field(b, "cycle", 10, False) or "monthly", s["email"])
+@api("/billing/orders/{id:int}/payment", ["POST"], role="admin", paid=False)
+def billing_payment(r, s, b):
+    method = field(b, "method", 30)
+    if method not in ("bank_transfer", "jazzcash", "easypaisa"): raise HTTPException(400, "Choose bank transfer, JazzCash or EasyPaisa")
+    txn = field(b, "reference", 60)
+    if not re.fullmatch(r"[A-Za-z0-9\-_/ ]{4,60}", txn): raise HTTPException(400, "Enter the transaction ID exactly as it appears on your receipt")
+    return _billing_call(B.submit_payment, pid(r), method, txn, s["email"])
+@api("/billing/orders/{id:int}/demo-pay", ["POST"], role="admin", paid=False)
+def billing_demo_pay(r, s, b): return _billing_call(B.demo_pay, pid(r), s["email"])
+@api("/billing/activate", ["POST"], role="admin", paid=False)
+def billing_activate(r, s, b): return _billing_call(B.activate_licence, field(b, "licence", 2000), s["email"])
 
 # ---------- ingest ----------
 def store(name, data, who, evs, bad, fmts):

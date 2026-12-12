@@ -28,6 +28,7 @@ const $ = (q, r = document) => r.querySelector(q);
 
 const ICONS = {
   overview: 'M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z',
+  billing: 'M3 6h18v12H3zM3 10h18M7 15h4',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z',
   eyeoff: 'M3 3l18 18M10.6 5.1A10 10 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3.2 4.1M6.6 6.6C3.9 8.3 2 12 2 12s3.5 7 10 7a9.7 9.7 0 005.4-1.6M9.9 9.9a3 3 0 004.2 4.2',
   alerts: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM12 8v5M12 16h.01',
@@ -75,6 +76,7 @@ async function api(path, o = {}) {
   let j = null; try { j = await r.json(); } catch { /* not JSON */ }
   if (!r.ok) {
     if (r.status === 401 && me && !o.quiet401) { me = null; toast('Your session ended. Sign in again.', true); boot(); }
+    if (r.status === 402 && me && me.sub && me.sub.active) { me.sub.active = false; location.hash = '#/billing'; render(); }
     const d = j && (j.detail || j.error); throw new Error(typeof d === 'string' ? d : `Request failed (${r.status})`);
   }
   return j;
@@ -120,7 +122,7 @@ async function boot() {
     if (st.unconfigured) return configView(st.unconfigured);
     authState = { first: !!st.first, signup: st.signup !== false };
     if (!st.user) { me = null; return st.first ? signupView() : loginView(); }
-    me = st.user;
+    me = st.user; me.sub = st.subscription || { active: true };
     if (!location.hash || location.hash === '#/') location.hash = '#/overview'; else render();
     pollT = setInterval(refreshCounts, 30000);
   } catch { me = null; loginView(); }
@@ -163,11 +165,11 @@ function signupView() {
     const b = f.querySelector('button[type=submit]'); busy(b, true, 'Creating account…');
     try {
       const r = await api('/signup', { method: 'POST', body: { name: f.n.value, email: f.e.value, password: f.p.value } });
-      loginView({ email: r.email, notice: r.first ? 'Your administrator account is ready. Sign in to continue.' : 'Your account is ready. Sign in to continue.' });
+      loginView({ email: r.email, notice: r.first ? 'Your administrator account is ready. Sign in, then choose a subscription plan for your organisation.' : 'Your account is ready. Sign in to continue.' });
     } catch (x) { err.append(errBox(x.message)); busy(b, false); }
   } },
     h('h2', {}, authState.first ? 'Create the first account' : 'Create your account'),
-    h('p', { class: 'lead' }, authState.first ? 'You are the first person here, so this account becomes the administrator.' : 'Your account is private: you see only the logs you upload and the alerts found in them.'),
+    h('p', { class: 'lead' }, authState.first ? 'You are the first person here, so this account becomes your organisation\'s administrator. After signing in you choose a subscription plan.' : 'Your account is private: you see only the logs you upload and the alerts found in them.'),
     h('label', { class: 'f', for: 'n' }, 'Full name'), h('input', { id: 'n', name: 'n', required: true, autocomplete: 'name', maxlength: 80 }),
     h('label', { class: 'f', for: 'e' }, 'Email'), h('input', { id: 'e', name: 'e', type: 'email', required: true, autocomplete: 'email' }),
     h('label', { class: 'f', for: 'p' }, 'Password'), pwBox(h('input', { id: 'p', name: 'p', type: 'password', required: true, minlength: 12, autocomplete: 'new-password',
@@ -221,6 +223,7 @@ const PAGES = {
   watchlist: ['Watchlist', 'watchlist', pWatchlist, null, 'Known-bad IP addresses and domains to look out for'],
   audit: ['Audit trail', 'audit', pAudit, null, 'Signed, tamper-evident record of every action'],
   team: ['Team', 'team', pTeam, 'admin', 'Manage who can use this workspace and what they can do'],
+  billing: ['Subscription', 'billing', pBilling, null, 'Your organisation\'s plan, payments and licence'],
 };
 window.addEventListener('hashchange', () => { if (me) render(); });
 document.addEventListener('keydown', e => {
@@ -230,11 +233,12 @@ document.addEventListener('keydown', e => {
 function render() {
   if (!me) return boot();
   const [page, arg] = (location.hash.replace(/^#\/?/, '') || 'overview').split('/');
-  const P = PAGES[page] && (!PAGES[page][3] || can(PAGES[page][3])) ? PAGES[page] : PAGES.overview;
+  const locked = me.sub && !me.sub.active;      // no active subscription: only the Subscription page works
+  const P = locked ? PAGES.billing : PAGES[page] && (!PAGES[page][3] || can(PAGES[page][3])) ? PAGES[page] : PAGES.overview;
   const key = Object.keys(PAGES).find(k => PAGES[k] === P);
   const rail = h('nav', { class: 'rail', 'aria-label': 'Main' },
     h('div', { class: 'brand' }, logo(32), 'RiskByte'),
-    Object.entries(PAGES).filter(([, v]) => !v[3] || can(v[3])).map(([k, v]) => h('a', { class: 'navi' + (k === key ? ' on' : ''), href: '#/' + k, 'aria-current': k === key ? 'page' : null },
+    Object.entries(PAGES).filter(([k, v]) => (!v[3] || can(v[3])) && (!locked || k === 'billing')).map(([k, v]) => h('a', { class: 'navi' + (k === key ? ' on' : ''), href: '#/' + k, 'aria-current': k === key ? 'page' : null },
       icon(v[1]), v[0], k === 'alerts' ? h('span', { class: 'badge', id: 'b-alerts' }, counts.open || '') : k === 'response' ? h('span', { class: 'badge' + (counts.pending ? ' hot' : ''), id: 'b-resp' }, counts.pending || '') : null)),
     h('div', { class: 'grow' }),
     h('div', { class: 'who' },
@@ -249,14 +253,20 @@ function render() {
   root.replaceChildren(h('div', { class: 'shell' }, rail,
     h('div', { class: 'main' },
       h('header', { class: 'top' }, h('button', { class: 'btn ghost menu-btn', type: 'button', 'aria-label': 'Menu', onclick: () => rail.classList.toggle('open') }, icon('menu')),
-        h('div', { class: 'title' }, h('b', {}, P[0]), P[4] ? h('span', {}, P[4]) : null), ask),
-      page_)));
+        h('div', { class: 'title' }, h('b', {}, P[0]), P[4] ? h('span', {}, P[4]) : null), locked ? null : ask),
+      subNote(), page_)));
   rail.addEventListener('click', e => { if (e.target.closest('a')) rail.classList.remove('open'); });
   Promise.resolve(P[2](page_, arg)).catch(e => page_.append(h('div', { class: 'card' }, errBox(e.message))));
-  refreshCounts();
+  if (!locked) refreshCounts();
+}
+function subNote() {
+  const u = me.sub;
+  if (!u || !u.active || u.days_left > 7) return null;
+  return h('div', { class: 'subnote' }, icon('billing', 16), h('span', {}, `${u.status === 'trial' ? 'Your free trial' : 'Your ' + u.plan_name + ' plan'} ends in ${plural(u.days_left, 'day')}. `),
+    can('admin') ? h('a', { href: '#/billing' }, 'Renew now') : h('span', {}, 'Ask your administrator to renew it.'));
 }
 async function refreshCounts() {
-  if (!me) return;
+  if (!me || (me.sub && !me.sub.active)) return;
   try {
     const k = await api('/kpis'); counts = { open: k.open, pending: k.pending_actions };
     const a = $('#b-alerts'), r = $('#b-resp');
@@ -647,6 +657,80 @@ function confirmBox(title, text, yes) {
     const obs = new MutationObserver(() => { if (!answered && !document.body.contains(document.querySelector('.modal'))) { obs.disconnect(); res(false); } });
     obs.observe(document.body, { childList: true });
   });
+}
+
+// ---------- subscription ----------
+const money = (n, c = 'PKR') => `${c} ${Number(n).toLocaleString('en-US')}`;
+const ORDER_ST = { awaiting_payment: ['Awaiting payment', 'tag'], pending_verification: ['Payment being checked', 'tag agent'], paid: ['Paid', 'tag ok'] };
+const METHODS = { bank_transfer: 'Bank transfer', jazzcash: 'JazzCash', easypaisa: 'EasyPaisa' };
+let billCycle = 'monthly';
+async function pBilling(el) {
+  const b = await api('/billing'); const admin = can('admin');
+  me.sub = { active: b.active, status: b.status, plan_name: b.plan_name, days_left: b.days_left, expires: b.expires };
+  const head = b.active
+    ? h('div', { class: 'notice' }, icon('check', 16), h('span', {}, `${b.status === 'trial' ? 'Free trial' : b.plan_name + ' plan'} is active until ${new Date(b.expires * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}.`))
+    : h('div', { class: 'banner lock' }, icon('billing', 18), h('span', {}, b.status === 'expired'
+      ? (admin ? 'Your subscription has ended, so RiskByte is paused. Choose a plan and activate it to carry on; your data is kept.' : 'Your organisation\'s subscription has ended. Ask your administrator to renew it; your data is kept.')
+      : (admin ? 'Choose a plan for your organisation to start using RiskByte. After payment you receive a licence key; enter it below to unlock the workspace.' : 'Your organisation has not activated a RiskByte subscription yet. Ask your administrator to choose a plan.')));
+  const copyWs = btn('Copy', { class: 'btn ghost sm', onclick: () => { navigator.clipboard && navigator.clipboard.writeText(b.workspace_id); toast('Workspace ID copied'); } }, 'copy');
+  const status = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Your subscription')),
+    h('div', { class: 'kv' },
+      h('div', {}, h('b', {}, b.plan_name), h('span', {}, 'Plan')),
+      h('div', {}, h('b', {}, b.seats ? `${b.used_seats} / ${b.seats}` : `${b.used_seats}`), h('span', {}, b.seats ? 'Users in use' : b.plan ? 'Users (no limit)' : 'Users')),
+      h('div', {}, h('b', {}, b.expires ? new Date(b.expires * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '–'), h('span', {}, b.active ? 'Renews or ends' : b.expires ? 'Ended' : 'Not started')),
+      h('div', {}, h('b', { class: 'mono' }, b.workspace_id, ' ', copyWs), h('span', {}, 'Workspace ID (on your licence)'))));
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Billing period' },
+    ['monthly', 'yearly'].map(c => h('button', { type: 'button', class: billCycle === c ? 'on' : '', onclick: () => { billCycle = c; render(); } }, c === 'monthly' ? 'Monthly' : 'Yearly, 2 months free')));
+  const plans = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Plans'), h('span', { class: 'sub' }, 'prices in Pakistani rupees'), h('span', { class: 'end' }, seg)),
+    h('div', { class: 'plans' }, b.plans.map(p => {
+      const cur = b.active && b.plan === p.id;
+      return h('div', { class: 'plan' + (cur ? ' cur' : '') + (p.id === 'professional' ? ' pop' : '') },
+        h('div', { class: 'plan-h' }, h('b', {}, p.name), cur ? h('span', { class: 'tag ok' }, 'Current plan') : p.id === 'professional' ? h('span', { class: 'tag agent' }, 'Most teams') : null),
+        h('div', { class: 'price' }, h('b', {}, money(billCycle === 'yearly' ? p.yearly : p.monthly)), h('span', {}, billCycle === 'yearly' ? ' / year' : ' / month')),
+        h('p', { class: 'mut small' }, p.about),
+        h('ul', { class: 'feat' }, [p.seats_label, 'All detection rules and the SOC agent', 'Password-confirmed responses', 'Signed audit trail and export', p.id === 'enterprise' ? 'Priority support and onboarding' : 'Email support'].map(t => h('li', {}, icon('check', 14), t))),
+        admin ? btn(cur ? 'Renew ' + p.name : 'Choose ' + p.name, { class: 'btn ' + (p.id === 'professional' ? 'pri' : ''), onclick: () => order(p) }) : null);
+    })));
+  const order = async p => {
+    try { const o = await api('/billing/orders', { method: 'POST', body: { plan: p.id, cycle: billCycle } }); payModal(o, b); }
+    catch (x) { toast(x.message, true); }
+  };
+  const licErr = h('div');
+  const lic = h('form', { onsubmit: async e => {
+    e.preventDefault(); licErr.replaceChildren(); const bt = lic.querySelector('button[type=submit]'); bt.disabled = true;
+    try { const st = await api('/billing/activate', { method: 'POST', body: { licence: lic.k.value } }); toast(`${st.plan_name} plan activated. Welcome to RiskByte.`); me.sub = { ...st }; location.hash = '#/overview'; render(); }
+    catch (x) { licErr.append(errBox(x.message)); bt.disabled = false; }
+  } },
+    h('p', { class: 'tx2 small', css: { marginBottom: '10px' } }, 'After your payment is confirmed you receive a licence key that starts with RB1. Paste it here. It only works for this workspace.'),
+    h('textarea', { name: 'k', rows: 3, required: true, spellcheck: 'false', class: 'mono', placeholder: 'RB1.…', 'aria-label': 'Licence key' }), licErr,
+    h('div', { class: 'row', css: { marginTop: '10px' } }, btn('Activate licence', { type: 'submit', class: 'btn pri' }, 'key')));
+  const orders = admin && b.orders.length ? h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Orders')),
+    h('div', { class: 'scroll' }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Reference', 'Plan', 'Amount', 'Status', 'Created', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, b.orders.map(o => h('tr', {}, h('td', { class: 'mono' }, o.ref), h('td', {}, `${o.plan_name}, ${o.cycle}`), h('td', {}, money(o.amount, o.currency)),
+        h('td', {}, h('span', { class: (ORDER_ST[o.status] || ['', 'tag'])[1] }, (ORDER_ST[o.status] || [o.status])[0]), o.txn && o.method !== 'demo' ? h('div', { class: 'mut small' }, `${METHODS[o.method] || o.method}: ${o.txn}`) : null),
+        h('td', { class: 'mut' }, when(o.created)), h('td', {}, o.status === 'paid' ? null : btn(o.status === 'awaiting_payment' ? 'Pay' : 'Details', { class: 'btn sm ghost', onclick: () => payModal(o, b) }))))))))
+    : null;
+  el.append(h('div', { class: 'stack' }, head, status, plans,
+    admin ? h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, b.active ? 'Renew or upgrade with a licence key' : 'Activate a licence key')), lic) : null, orders));
+}
+function payModal(o, b) {
+  const err = h('div'); let close;
+  const f = h('form', { onsubmit: async e => {
+    e.preventDefault(); err.replaceChildren(); const bt = f.querySelector('button[type=submit]'); bt.disabled = true;
+    try { await api(`/billing/orders/${o.id}/payment`, { method: 'POST', body: { method: f.m.value, reference: f.t.value } }); close(); toast(`Payment details sent for ${o.ref}. Your licence key will follow once it is confirmed.`); render(); }
+    catch (x) { err.append(errBox(x.message)); bt.disabled = false; }
+  } },
+    h('div', { class: 'kv', css: { marginBottom: '14px' } },
+      h('div', {}, h('b', { class: 'mono' }, o.ref), h('span', {}, 'Order reference')),
+      h('div', {}, h('b', {}, money(o.amount, o.currency)), h('span', {}, `${o.plan_name}, ${o.cycle}`)),
+      h('div', {}, h('b', { class: 'mono' }, b.workspace_id), h('span', {}, 'Workspace ID'))),
+    h('p', { class: 'tx2 small', css: { marginBottom: '12px' } }, b.instructions),
+    h('label', { class: 'f' }, 'Paid with'), h('select', { name: 'm' }, Object.entries(METHODS).map(([k, v]) => h('option', { value: k }, v))),
+    h('label', { class: 'f' }, 'Transaction ID'), h('input', { name: 't', required: true, maxlength: 60, autocomplete: 'off', value: o.txn && o.method !== 'demo' ? o.txn : null, placeholder: 'As shown on your receipt' }),
+    err, h('div', { class: 'row' }, btn('Close', { class: 'btn ghost', onclick: () => close() }),
+      b.payment_mode === 'demo' ? btn('Pay now (demo)', { class: 'btn', onclick: async () => { try { const st = await api(`/billing/orders/${o.id}/demo-pay`, { method: 'POST' }); close(); me.sub = { ...st }; toast(`${st.plan_name} plan activated (demo payment).`); location.hash = '#/overview'; render(); } catch (x) { err.replaceChildren(errBox(x.message)); } } }) : null,
+      btn('Send payment details', { type: 'submit', class: 'btn pri' })));
+  close = modal(`Pay for ${o.plan_name}`, f);
 }
 
 boot();

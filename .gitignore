@@ -2,3 +2,6 @@ data/
 __pycache__/
 *.pem
 .env
+
+# vendor licence signing key: never commit
+*private-key*.pem

@@ -332,3 +332,24 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
   .msg.me{max-width:88%}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* subscription */
+.plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.plan{display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--rule);border-radius:var(--r-md);background:var(--well)}
+.plan.pop{border-color:rgba(79,179,191,.45)}
+.plan.cur{border-color:rgba(95,211,154,.5)}
+.plan-h{display:flex;align-items:center;gap:8px}
+.plan-h b{font:600 16px var(--disp);color:#fff}
+.price b{font:650 24px var(--disp);color:#fff}
+.price span{color:var(--mut);font-size:13px}
+.feat{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--tx2);flex:1}
+.feat li{display:flex;gap:7px;align-items:flex-start}
+.feat svg{color:var(--calm);flex:none;margin-top:2px}
+.plan .btn{align-self:stretch;justify-content:center}
+.banner.lock{background:rgba(230,193,90,.08);border-color:rgba(230,193,90,.35)}
+.banner.lock svg{color:#e6c15a}
+.subnote{display:flex;gap:8px;align-items:center;margin:0 28px;padding:9px 14px;border-radius:var(--r-md);background:rgba(230,193,90,.08);border:1px solid rgba(230,193,90,.35);color:var(--tx2);font-size:13px}
+.subnote svg{color:#e6c15a}
+.subnote a{color:var(--sig)}
+textarea.mono{width:100%;font-size:12.5px;resize:vertical}
+@media (max-width:900px){.plans{grid-template-columns:minmax(0,1fr)}.subnote{margin:0 14px}}

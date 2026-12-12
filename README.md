@@ -8,7 +8,8 @@ CPU-only. No cloud APIs, no external fonts or CDNs.
 
     docker compose up -d --build        # then open http://localhost:8000
 
-First visit shows sign-up: the first account becomes the administrator. Others sign up as viewers until promoted.
+First visit shows sign-up: the first account becomes the organisation's administrator. Others sign up as analysts who see only their own data.
+The workspace stays locked until the administrator activates a subscription (see **Subscriptions** below).
 
 Optional local LLM (small model, CPU) for free-form questions and second-opinion summaries:
 
@@ -32,13 +33,43 @@ uploads, audit trail) in a Postgres database when `DATABASE_URL` is set. Locally
 1. In Vercel: **Add New -> Project ->** import this repo. Framework preset: **Other**.
 2. Open the project's **Storage** tab, create a **Neon** (Postgres) database and connect it to the project.
    Vercel adds `DATABASE_URL` automatically.
-3. Deploy, open the URL and **create an account**. The first account becomes the administrator; later sign-ups start as
-   viewers (read-only) until an administrator changes their role on the Team page.
+3. Deploy, open the URL and **create an account**. The first account becomes the administrator; later sign-ups are
+   analysts who see only their own data. The administrator then activates a subscription on the Subscription page.
 
 Optional settings: `RB_SIGNUP=closed` stops new sign-ups after the first account; `RB_RSA_BITS=2048` speeds up the first start.
 Without a database the site explains how to connect one instead of offering sign-up.
 
 Vercel limits uploads to about 4.5 MB per request and has no local LLM, so the optional AI features report that the model is unavailable.
+
+## Subscriptions
+
+One deployment is one organisation's workspace, and it can only be used while it has an active subscription.
+
+| Plan | Users | Monthly | Yearly (2 months free) |
+|---|---|---|---|
+| Starter | up to 5 | PKR 15,000 | PKR 150,000 |
+| Professional | up to 20 | PKR 35,000 | PKR 350,000 |
+| Enterprise | unlimited | PKR 75,000 | PKR 750,000 |
+
+How an organisation buys access:
+
+1. The administrator signs up, opens **Subscription**, picks a plan and billing period. RiskByte creates an order with a
+   reference (for example `RB-9F21C0`) and shows the payment instructions and the workspace ID.
+2. They pay by bank transfer, JazzCash or EasyPaisa and enter the transaction ID. The order shows "Payment being checked".
+3. The vendor confirms the payment and issues a licence key for that workspace and order:
+
+        python tools/license.py issue --key vendor-private-key.pem --workspace WS-1A2B3C4D --ref RB-9F21C0 --plan professional --months 12
+
+4. The administrator pastes the key into **Activate a licence key**. The workspace unlocks until the key's end date.
+
+Licence keys are signed with the vendor's Ed25519 private key; RiskByte checks them with the public key in
+`app/billing.py` (or `RB_LICENSE_PUBLIC_KEY`). A key cannot be forged, edited, reused or moved to another workspace.
+Create your own vendor key pair with `python tools/license.py keygen` and keep the private key out of the repository.
+When a subscription ends, every page except Subscription is paused and the data is kept; renewing brings it back.
+Plans limit the number of user accounts.
+
+Settings: `RB_PAYMENT_MODE=demo` adds a "Pay now (demo)" button that activates an order instantly (for demonstrations
+only); `RB_TRIAL_DAYS=30` gives new workspaces a free trial; `RB_PAY_INSTRUCTIONS` replaces the payment instructions text.
 
 ## What the agent does
 
@@ -61,3 +92,4 @@ RSA-4096 signed SHA-256 audit chain with append-only triggers, a verify button a
 Approving an action only **records** the signed decision: there is no firewall / EDR / directory integration yet, and the UI says so.
 Also missing: live Wazuh / Suricata / Zeek / TheHive / Splunk connectors, syslog/webhook receivers, credential encryption (no secrets are stored yet),
 security scanners (bandit / pip-audit not yet run), independent pentest. The optional AI is a small CPU model: slower and less accurate than large models.
+Payments are not taken online yet: there is no card or JazzCash/EasyPaisa merchant gateway, so the vendor confirms each payment by hand before issuing a licence key.

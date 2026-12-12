@@ -1,11 +1,18 @@
 """RiskByte tests. Run on SQLite by default; set DATABASE_URL to a throwaway Postgres database to run the same suite there."""
 import os, io, json, sqlite3, tempfile, zipfile
 os.environ["RB_DATA"] = tempfile.mkdtemp(); os.environ["RB_RSA_BITS"] = "2048"; os.environ["OLLAMA_URL"] = "http://127.0.0.1:9"
+import base64, time
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+VENDOR = Ed25519PrivateKey.generate()                 # stands in for the vendor's private key in these tests
+VENDOR_PEM = VENDOR.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+os.environ["RB_LICENSE_PUBLIC_KEY"] = base64.b64encode(VENDOR.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
 import pytest
 from starlette.testclient import TestClient
 from app.main import app
 from app import core as C, db
 from tests import sample_logs
+from tools import license as L
 
 PW = "correct horse battery"
 EVE = json.dumps({"timestamp": "2026-01-01T00:00:00", "event_type": "alert", "src_ip": "10.0.0.9", "dest_ip": "10.0.0.2", "alert": {"signature": "ET WEB attack", "severity": 1, "category": "Web Application Attack"}})
@@ -16,11 +23,20 @@ def login(c, email, pw=PW):
 def signup(email, pw=PW, name="Test User"): return mk().post("/api/signup", json={"name": name, "email": email, "password": pw})
 def up(c, name, body, dry=0): return c.post(f"/api/upload?dry={dry}", files={"file": (name, body)})
 
+def licence(plan="enterprise", ref=None, months=12, seats=None, ws=None, expires=None):
+    from app import billing as B
+    return L.issue(VENDOR_PEM, ws or B.workspace_id(), ref or "RB-T" + os.urandom(3).hex().upper(), plan, months, seats, expires)
+
 @pytest.fixture(scope="module")
 def adm():
     assert mk().get("/api/session").json()["first"] is True
     r = signup("a@x.io", name="Kiran Rajar").json(); assert r["role"] == "admin" and r["first"] is True
-    c = mk(); login(c, "a@x.io"); return c
+    c = mk(); login(c, "a@x.io")
+    # A new organisation must buy a subscription before it can use the tool.
+    assert c.get("/api/session").json()["subscription"]["active"] is False
+    assert c.get("/api/alerts").status_code == 402 and c.get("/api/me").status_code == 200 and c.get("/api/billing").status_code == 200
+    r = c.post("/api/billing/activate", json={"licence": licence("enterprise", ref="RB-ENT001")}); assert r.status_code == 200 and r.json()["active"] is True, r.text
+    return c
 
 # ---- accounts ----
 def test_first_account_is_admin_later_ones_are_analysts(adm):
@@ -264,3 +280,70 @@ def test_users_see_only_their_own_data(adm):
     assert adm.get(f"/api/alerts/{aid}").json()["alert"]["owner"] == "iso1@x.io"
     assert any(e["actor"] == "iso1@x.io" for e in adm.get("/api/audit").json())
     assert adm.post(f"/api/actions/{i}/reject").status_code == 200
+
+
+# ---- subscriptions ----
+def test_billing_plans_and_order_flow(adm):
+    b = adm.get("/api/billing").json()
+    assert [p["id"] for p in b["plans"]] == ["starter", "professional", "enterprise"] and b["plans"][0]["monthly"] == 15000 and b["plans"][1]["yearly"] == 350000
+    assert b["workspace_id"].startswith("WS-") and b["status"] == "active" and b["plan"] == "enterprise" and b["seats"] == 0
+    o = adm.post("/api/billing/orders", json={"plan": "professional", "cycle": "yearly"}).json()
+    assert o["ref"].startswith("RB-") and o["amount"] == 350000 and o["status"] == "awaiting_payment" and o["currency"] == "PKR"
+    assert adm.post("/api/billing/orders", json={"plan": "gold"}).status_code == 400
+    assert adm.post(f"/api/billing/orders/{o['id']}/payment", json={"method": "cash", "reference": "TX12345"}).status_code == 400
+    assert adm.post(f"/api/billing/orders/{o['id']}/payment", json={"method": "jazzcash", "reference": "<script>"}).status_code == 400
+    r = adm.post(f"/api/billing/orders/{o['id']}/payment", json={"method": "jazzcash", "reference": "JC-889201"}); assert r.status_code == 200 and r.json()["status"] == "pending_verification"
+    assert adm.post("/api/billing/orders/99999/payment", json={"method": "jazzcash", "reference": "JC-889201"}).status_code == 404
+    assert adm.post(f"/api/billing/orders/{o['id']}/demo-pay").status_code == 403                 # instant payment only in demo mode
+    acts = [a["action"] for a in adm.get("/api/audit").json()]; assert "order_created" in acts and "payment_submitted" in acts
+
+def test_only_admins_buy_and_others_see_status(adm):
+    assert signup("buyer@x.io").status_code == 200; c = mk(); login(c, "buyer@x.io")
+    assert c.post("/api/billing/orders", json={"plan": "starter"}).status_code == 403
+    assert c.post("/api/billing/activate", json={"licence": "RB1.x.y"}).status_code == 403
+    b = c.get("/api/billing").json(); assert b["active"] is True and "orders" not in b and "instructions" not in b
+
+def test_licence_keys_are_checked(adm):
+    from app import billing as B
+    bad = lambda k: adm.post("/api/billing/activate", json={"licence": k})
+    assert bad("hello").status_code == 400 and bad("RB1.abc.def").status_code == 400
+    k = licence("starter"); p = k.split(".")
+    forged = "RB1." + base64.urlsafe_b64encode(base64.urlsafe_b64decode(p[1] + "==").replace(b'"starter"', b'"enterprise"')).decode().rstrip("=") + "." + p[2]
+    assert bad(forged).status_code == 400                                                         # tampered payload
+    other = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    assert bad(L.issue(other, B.workspace_id(), "RB-FAKE01", "enterprise", 12)).status_code == 400   # not signed by the vendor
+    r = bad(licence(ws="WS-00000000")); assert r.status_code == 400 and "workspace" in r.json()["detail"]
+    assert bad(licence(expires=time.time() - 10)).status_code == 400
+    assert bad(licence("enterprise", ref="RB-ENT001")).json()["detail"] == "This licence key has already been used"
+    n = len(adm.get("/api/users").json())
+    r = bad(licence("starter", seats=n - 1)); assert r.status_code == 400 and "allows" in r.json()["detail"]
+
+def test_seat_limit_and_expiry_lock_the_workspace(adm):
+    n = len(adm.get("/api/users").json())
+    assert adm.post("/api/billing/activate", json={"licence": licence("starter", seats=n + 1, months=1)}).json()["seats"] == n + 1
+    assert signup("seat1@x.io").status_code == 200
+    r = signup("seat2@x.io"); assert r.status_code == 403 and "allows" in r.json()["detail"]
+    assert adm.post("/api/users", json={"name": "X", "email": "seat3@x.io", "password": PW, "role": "viewer"}).status_code == 403
+    r = adm.post("/api/billing/orders", json={"plan": "starter"}); assert r.status_code == 400                     # too many users for Starter
+    # An ended subscription pauses the tool but keeps the data, and renewing brings everything back.
+    assert adm.post("/api/billing/activate", json={"licence": licence("enterprise", expires=time.time() + 2)}).status_code == 200
+    time.sleep(2.2)
+    assert adm.get("/api/alerts").status_code == 402 and adm.get("/api/billing").json()["status"] == "expired"
+    assert adm.post("/api/billing/activate", json={"licence": licence("enterprise", months=12)}).status_code == 200
+    assert adm.get("/api/alerts").status_code == 200
+
+def test_demo_payment_mode(adm, monkeypatch):
+    monkeypatch.setenv("RB_PAYMENT_MODE", "demo")
+    assert adm.get("/api/billing").json()["payment_mode"] == "demo"
+    o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
+    st = adm.post(f"/api/billing/orders/{o['id']}/demo-pay").json(); assert st["active"] and st["plan"] == "enterprise"
+    assert [x_ for x_ in adm.get("/api/billing").json()["orders"] if x_["id"] == o["id"]][0]["status"] == "paid"
+    assert adm.post(f"/api/billing/orders/{o['id']}/demo-pay").status_code == 400
+
+def test_trial_when_configured(tmp_path, monkeypatch):
+    from app import billing as B
+    with db.tx() as t:
+        saved = t.q("select v from meta where k='subscription'", one=True)["v"]; t.x("delete from meta where k='subscription'")
+        monkeypatch.setenv("RB_TRIAL_DAYS", "14"); B.start_trial(t)
+    st = B.state(); assert st["status"] == "trial" and st["active"] and 13 <= st["days_left"] <= 14
+    with db.tx() as t: t.x("update meta set v=? where k='subscription'", (saved,))
