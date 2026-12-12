@@ -82,7 +82,8 @@ async function api(path, o = {}) {
   }
   return j;
 }
-const can = role => me && ({ viewer: 1, analyst: 2, admin: 3 }[me.role] >= { viewer: 1, analyst: 2, admin: 3 }[role]);
+// Permissions come from the server (perms.py). The interface only hides what the server would refuse anyway.
+const can = p => !!(me && me.perms && me.perms.includes(p));
 
 // ---------- formatting ----------
 const sevChip = n => h('span', { class: 'sev s' + n }, SEV[n] || n);
@@ -126,7 +127,7 @@ function modal(title, body, opts = {}) {
     opts.raw ? body(x) : [h('div', { class: 'modal-h' }, h('h2', {}, title), x), h('div', { class: 'modal-b' }, body)]);
   const scrim = h('div', { class: 'scrim', onmousedown: e => { if (e.target === scrim && !opts.sticky) close(); } }, box);
   document.body.append(scrim); document.addEventListener('keydown', esc);
-  setTimeout(() => { const f = box.querySelector('input:not([type=hidden]),select,textarea,.btn.pri'); if (f) f.focus(); }, 30);
+  setTimeout(() => { const f = box.querySelector('input:not([type=hidden]),select,textarea,.btn.pri'); if (f && !box.contains(document.activeElement)) f.focus(); }, 30);
   return close;
 }
 const foot = (...b) => h('div', { class: 'modal-f' }, b);
@@ -198,7 +199,7 @@ function signupView() {
     h('label', { class: 'f', for: 'p2' }, 'Confirm password'), pwInput({ id: 'p2', name: 'p2', required: true, autocomplete: 'new-password' }),
     err, btn('Create account', { type: 'submit', class: 'btn pri' }),
     authState.first ? null : switchLink('Already have an account?', 'Sign in', () => loginView()));
-  authShell(f); setTimeout(() => f.n.focus(), 30);
+  authShell(f); setTimeout(() => { if (!f.contains(document.activeElement)) f.n.focus(); }, 30);
 }
 function loginView(o = {}) {
   const err = h('div');
@@ -213,7 +214,7 @@ function loginView(o = {}) {
     h('label', { class: 'f', for: 'p' }, 'Password'), pwInput({ id: 'p', name: 'p', required: true, autocomplete: 'current-password' }),
     err, btn('Sign in', { type: 'submit', class: 'btn pri' }),
     authState.signup ? switchLink('New to RiskByte?', 'Create an account', () => signupView()) : h('p', { class: 'switch' }, 'Need access? Ask an administrator to add you.'));
-  authShell(f); setTimeout(() => (o.email ? f.p : f.e).focus(), 30);
+  authShell(f); setTimeout(() => { if (!f.contains(document.activeElement)) (o.email ? f.p : f.e).focus(); }, 30);
 }
 function changePassword() {
   const err = h('div'); let close;
@@ -232,21 +233,21 @@ function changePassword() {
     err, foot(btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Change password', { type: 'submit', class: 'btn pri' })));
   close = modal('Change password', f);
 }
-const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
-const ROLE_LABEL = { admin: 'Administrator', analyst: 'Analyst', viewer: 'Viewer (read-only)' };
+const initials = n => (n || '?').split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}]/gu, '')).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
+const ROLE_LABEL = { developer: 'Developer', admin: 'Administrator', analyst: 'Analyst', member: 'Team member', viewer: 'Team member' };
 
 // ---------- shell & routing ----------
-// key: [label, icon, page fn, required role, description, nav group, layout]   layout: 'bare' = page draws its own heading
+// key: [label, icon, page fn, permission needed, description, nav group, layout]   layout: 'bare' = page draws its own heading
 const PAGES = {
-  overview: ['Overview', 'overview', pOverview, null, 'Threat level, attack chain and what needs attention', 'Monitor', 'bare'],
-  alerts: ['Alerts', 'alerts', pAlerts, null, 'Investigate detections, evidence and recommended steps', 'Monitor', 'bare'],
-  agent: ['Agent', 'agent', pAgent, null, 'Ask questions about your data in plain language', 'Monitor', 'bare'],
-  ingest: ['Upload logs', 'ingest', pIngest, null, 'Add log files for RiskByte to analyse. Preview first, then ingest.', 'Operate'],
-  response: ['Response', 'response', pResponse, null, 'Approve or reject proposed containment actions', 'Operate'],
-  watchlist: ['Watchlist', 'watchlist', pWatchlist, null, 'Known-bad IP addresses and domains. New logs are checked against them.', 'Operate'],
-  audit: ['Audit trail', 'audit', pAudit, null, 'Signed, tamper-evident record of every action', 'Govern'],
-  team: ['Team', 'team', pTeam, 'admin', 'Who can use this workspace and what they can do', 'Govern'],
-  billing: ['Subscription', 'billing', pBilling, null, 'Your organisation\'s plan, usage, payments and licence', 'Govern'],
+  overview: ['Overview', 'overview', pOverview, 'analytics.view', 'Threat level, attack chain and what needs attention', 'Monitor', 'bare'],
+  alerts: ['Alerts', 'alerts', pAlerts, 'alerts.view', 'Investigate detections, evidence and recommended steps', 'Monitor', 'bare'],
+  agent: ['Agent', 'agent', pAgent, 'agent.use', 'Ask questions about your data in plain language', 'Monitor', 'bare'],
+  ingest: ['Upload logs', 'ingest', pIngest, 'files.view', 'Add log files for RiskByte to analyse. Preview first, then ingest.', 'Operate'],
+  response: ['Response', 'response', pResponse, 'actions.view', 'Approve or reject proposed containment actions', 'Operate'],
+  watchlist: ['Watchlist', 'watchlist', pWatchlist, 'watchlist.view', 'Known-bad IP addresses and domains. New logs are checked against them.', 'Operate'],
+  audit: ['Audit trail', 'audit', pAudit, 'logs.view', 'Signed, tamper-evident record of every action', 'Govern'],
+  team: ['Team', 'team', pTeam, 'teams.view', 'Who can use this workspace and what they can do', 'Govern'],
+  billing: ['Subscription', 'billing', pBilling, 'billing.view', 'Your organisation\'s plan, usage, payments and licence', 'Govern'],
 };
 window.addEventListener('hashchange', () => { if (me) render(); });
 document.addEventListener('keydown', e => {
@@ -268,7 +269,7 @@ function render() {
         k === 'alerts' ? h('span', { class: 'count', id: 'b-alerts', title: 'Open alerts' }, counts.open || '') : k === 'response' ? h('span', { class: 'count' + (counts.pending ? ' hot' : ''), id: 'b-resp', title: 'Waiting for approval' }, counts.pending || '') : null)))),
     h('div', { class: 'grow' }),
     h('div', { class: 'who' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(me.name)),
-      h('div', { class: 'who-t' }, h('b', { title: me.email }, me.name || me.email), h('span', {}, ROLE_LABEL[me.role] || me.role)),
+      h('div', { class: 'who-t' }, h('b', { title: me.email }, me.name || me.email), h('span', {}, me.role_label || ROLE_LABEL[me.role] || me.role)),
       h('button', { type: 'button', class: 'iconbtn', title: 'Change password', 'aria-label': 'Change password', onclick: changePassword }, icon('key', 16)),
       h('button', { type: 'button', class: 'iconbtn', title: 'Sign out', 'aria-label': 'Sign out', onclick: async () => { try { await api('/logout', { method: 'POST' }); } catch { /* already gone */ } me = null; chat = []; location.hash = ''; boot(); } }, icon('logout', 16))));
   const sideScrim = h('div', { class: 'side-scrim', onclick: () => side.classList.remove('open') });
@@ -296,7 +297,7 @@ function subNote() {
   const u = me.sub;
   if (!u || !u.active || u.days_left == null || u.days_left > 7) return null;
   return h('div', { class: 'subnote' }, note('warn', 'billing', `${u.status === 'trial' ? 'Your free trial' : 'Your ' + u.plan_name + ' plan'} ends in ${plural(u.days_left, 'day')}. `,
-    can('admin') ? h('a', { href: '#/billing' }, 'Renew now') : 'Ask your administrator to renew it.'));
+    can('billing.purchase') ? h('a', { href: '#/billing' }, 'Renew now') : 'Ask your administrator to renew it.'));
 }
 async function refreshCounts() {
   if (!me || (me.sub && !me.sub.active)) return;
@@ -349,7 +350,7 @@ async function pOverview(el) {
   const actions = h('div', { class: 'ph-x' });
   if (p.top.length) actions.append(h('a', { class: 'btn pri', href: '#/alerts/' + p.top[0] }, 'Open the riskiest alert'));
   if (o.pending_actions) actions.append(h('a', { class: 'btn', href: '#/response' }, `Review ${plural(o.pending_actions, 'pending action')}`));
-  if (can('analyst')) actions.append(btn('Run triage again', { class: 'btn ghost', onclick: async e => { const b = e.currentTarget; busy(b, true, 'Triaging…'); try { const r = await api('/agent/triage', { method: 'POST' }); toast(`Triaged ${plural(r.triaged, 'alert')}. ${r.proposed ? plural(r.proposed, 'new action') + ' proposed.' : 'No new actions needed.'}`); render(); } catch (x) { toast(x.message, true); busy(b, false); } } }, 'refresh'));
+  if (can('agent.triage')) actions.append(btn('Run triage again', { class: 'btn ghost', onclick: async e => { const b = e.currentTarget; busy(b, true, 'Triaging…'); try { const r = await api('/agent/triage', { method: 'POST' }); toast(`Triaged ${plural(r.triaged, 'alert')}. ${r.proposed ? plural(r.proposed, 'new action') + ' proposed.' : 'No new actions needed.'}`); render(); } catch (x) { toast(x.message, true); busy(b, false); } } }, 'refresh'));
   const posture = h('section', { class: 'posture lv-' + p.level },
     h('div', {}, h('div', { class: 'level' }, h('span', { class: 'dot' }), 'Threat level', h('b', {}, LV[p.level])),
       h('h1', {}, p.headline), p.points.length ? h('ul', { class: 'brief' }, p.points.map(t => h('li', {}, t))) : null),
@@ -378,11 +379,11 @@ function welcome() {
   return h('div', { class: 'welcome' },
     h('h1', {}, first ? `Welcome, ${first}.` : 'Welcome.'),
     h('p', { class: 'lead' }, 'Your workspace is empty. Upload a log file and RiskByte will look for attacks in it, explain what it finds and suggest what to do.'),
-    can('analyst') ? h('div', { class: 'acts' }, h('a', { class: 'btn pri lg', href: '#/ingest' }, icon('ingest', 16), 'Upload your first log file'),
+    can('logs.upload') ? h('div', { class: 'acts' }, h('a', { class: 'btn pri lg', href: '#/ingest' }, icon('ingest', 16), 'Upload your first log file'),
       btn('Load a sample incident', { class: 'btn lg', title: 'A made-up attack on a small company, so you can see RiskByte at work. Does not count towards your plan limits.',
         onclick: async e => { const b = e.currentTarget; busy(b, true, 'Loading sample…'); try { const r = await api('/sample-incident', { method: 'POST' }); toast(`Sample incident loaded: ${plural(r.alerts, 'alert')} from ${plural(r.files, 'file')}.`); render(); } catch (x) { toast(x.message, true); busy(b, false); } } }, 'agent'),
       h('span', { class: 'mut small' }, 'No logs to hand? Explore a made-up attack first.'))
-      : h('div', { css: { marginTop: '28px' } }, note('info', 'team', 'You have view-only access. Alerts appear here once an analyst uploads logs. An administrator can change your role on the Team page.')),
+      : h('div', { css: { marginTop: '28px' } }, note('info', 'team', 'You see the alerts assigned to you. Nothing is assigned yet: an administrator assigns alerts from the Alerts page.')),
     h('ol', { class: 'howto' },
       step('1', 'Upload a log file', 'Server, firewall, IDS or web logs: syslog, JSON, CSV, Suricata, Zeek, Windows events, nginx or Apache.'),
       step('2', 'Review what was found', 'Each alert gets a risk score, an explanation with evidence and recommended steps.'),
@@ -394,7 +395,7 @@ function alertItem(a, sel, onclick) {
     h('span', { css: { minWidth: 0 } }, h('div', { class: 'tt' }, a.title),
       h('div', { class: 'meta' }, h('span', {}, '#' + a.id), a.src_ip ? h('span', { class: 'mono' }, a.src_ip) : null, a.technique && a.technique.name ? h('span', {}, a.technique.name) : null,
         a.count > 1 ? h('span', {}, plural(a.count, 'event')) : null, a.assignee ? h('span', {}, 'Assigned to ' + a.assignee.split('@')[0]) : null,
-        me && me.role === 'admin' && a.owner && a.owner !== me.email ? h('span', { class: 'owner', title: 'Uploaded by ' + a.owner }, a.owner.split('@')[0]) : null)),
+        me && can('data.view_all') && a.owner && a.owner !== me.email ? h('span', { class: 'owner', title: 'Uploaded by ' + a.owner }, a.owner.split('@')[0]) : null)),
     h('span', { class: 'end' }, a.status !== 'open' ? h('span', { class: 'st ' + a.status }, a.status[0].toUpperCase() + a.status.slice(1)) : null, sevChip(a.severity)));
 }
 
@@ -426,7 +427,8 @@ async function pAlerts(el, arg) {
 async function detail(box, id) {
   box.replaceChildren(skeleton());
   let d; try { d = await api('/alerts/' + id); } catch (x) { box.replaceChildren(note('bad', 'warn', x.message)); return; }
-  const a = d.alert, edit = can('analyst');
+  const a = d.alert, edit = can('alerts.manage');
+  let team = null; if (can('alerts.assign_any') && can('teams.view')) { try { team = await api('/users'); } catch { /* picker stays hidden */ } }
   const reload = () => render();
   const narr = h('p', { class: 'narr' });
   d.summary.split(/(\[E\d+\])/).forEach(part => {
@@ -455,9 +457,12 @@ async function detail(box, id) {
       a.src_ip ? h('span', {}, 'Source ', h('b', { class: 'mono' }, a.src_ip)) : null,
       a.technique ? h('span', {}, h('b', {}, a.technique.id), `${a.technique.name ? ' ' + a.technique.name : ''}${a.technique.tactic ? ', ' + a.technique.tactic : ''}`) : null,
       h('span', {}, `First seen ${ago(a.first_seen)}, last ${ago(a.last_seen)}`),
-      me.role === 'admin' && a.owner && a.owner !== me.email ? h('span', {}, `Belongs to ${a.owner}`) : null,
+      can('data.view_all') && a.owner && a.owner !== me.email ? h('span', {}, `Belongs to ${a.owner}`) : null,
       h('span', {}, a.assignee ? ['Assigned to ', h('b', {}, a.assignee)] : 'Unassigned'),
-      edit ? h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => { try { await api(`/alerts/${id}/assign`, { method: 'POST', body: { assignee: a.assignee === me.email ? '' : me.email } }); reload(); } catch (x) { toast(x.message, true); } } }, a.assignee === me.email ? 'Unassign me' : 'Assign to me') : null),
+      edit && !can('alerts.assign_any') ? h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => { try { await api(`/alerts/${id}/assign`, { method: 'POST', body: { assignee: a.assignee === me.email ? '' : me.email } }); reload(); } catch (x) { toast(x.message, true); } } }, a.assignee === me.email ? 'Unassign me' : 'Assign to me') : null,
+      edit && can('alerts.assign_any') && team ? h('label', { class: 'row', css: { gap: '6px' } }, h('span', { class: 'sr' }, 'Assign to'), h('select', { class: 'sm', 'aria-label': 'Assign to', onchange: async e => {
+        try { await api(`/alerts/${id}/assign`, { method: 'POST', body: { assignee: e.target.value } }); toast(e.target.value ? `Assigned #${id} to ${e.target.value}` : `Unassigned #${id}`); reload(); } catch (x) { toast(x.message, true); } } },
+        h('option', { value: '' }, 'Assign to…'), team.filter(u => !u.developer).map(u => h('option', { value: u.email, selected: u.email === a.assignee || null }, `${u.name || u.email} (${u.role_label})`)))) : null),
     dsec(null, h('div', { class: 'verdict' }, scoreView(d.risk),
       h('div', {}, h('h3', {}, 'Agent verdict: ', h('span', { class: riskClass(d.risk) }, d.verdict.label)), h('ul', { class: 'reasons' }, d.verdict.reasons.map(r => h('li', {}, r)))))),
     dsec('What happened', narr,
@@ -564,7 +569,7 @@ async function pIngest(el) {
     h('tbody', {}, fs.map(f => h('tr', {}, h('td', {}, f.name), h('td', { class: 'tx2' }, f.fmt), h('td', { class: 'num' }, nf(f.parsed)), h('td', { class: 'num' + (f.failed ? '' : ' mut') }, nf(f.failed)), h('td', { class: 'mut' }, f.uploader), h('td', { class: 'mut' }, ago(f.ts))))))) : empty('No files yet', 'Files you ingest are listed here with their parse results.');
   const hist = h('div', {}, histTable(files));
   el.append(h('div', { class: 'cols top' },
-    h('section', { class: 'sec' }, can('analyst') ? [drop, res] : note('info', 'info', 'Viewers can see ingested files but cannot upload.')),
+    h('section', { class: 'sec' }, can('logs.upload') ? [drop, res] : note('info', 'info', 'Your role can see ingested files but cannot upload them.')),
     h('section', { class: 'sec' }, h('header', { class: 'sec-h' }, h('div', {}, h('h2', {}, 'What happens next'))),
       h('ol', { class: 'steps' }, h('li', {}, 'Lines are parsed and anything unreadable is reported, never silently dropped.'), h('li', {}, 'Detection rules run locally and repeated matches merge into one alert.'),
         h('li', {}, 'The agent scores each alert, explains it with evidence and proposes a first response for the riskiest.'), h('li', {}, 'The original file is kept and its SHA-256 goes into the signed audit trail.')))),
@@ -595,7 +600,7 @@ async function pResponse(el, arg) {
       h('td', { class: 'mono' }, a.target),
       h('td', {}, h('a', { href: '#/alerts/' + a.alert_id }, `#${a.alert_id} ${a.alert_title || ''}`), a.reason ? h('div', { class: 'cell-sub' }, a.reason) : null),
       h('td', {}, a.proposed_by === 'riskbyte-agent' ? h('span', { class: 'tag agent' }, icon('agent', 12), 'Agent') : h('span', { class: 'tx2' }, a.proposed_by), h('div', { class: 'cell-sub' }, ago(a.ts))),
-      h('td', { class: view === 'waiting' ? 'act' : '' }, view === 'waiting' ? (can('analyst') ? h('div', { class: 'row', css: { justifyContent: 'flex-end', flexWrap: 'nowrap', gap: '6px' } },
+      h('td', { class: view === 'waiting' ? 'act' : '' }, view === 'waiting' ? (can('actions.decide') ? h('div', { class: 'row', css: { justifyContent: 'flex-end', flexWrap: 'nowrap', gap: '6px' } },
         btn('Preview', { class: 'btn sm ghost', onclick: async () => { try { toast((await api(`/actions/${a.id}/preview`)).preview); } catch (x) { toast(x.message, true); } } }),
         btn('Reject', { class: 'btn sm', onclick: async () => { try { await api(`/actions/${a.id}/reject`, { method: 'POST' }); toast('Rejected'); render(); } catch (x) { toast(x.message, true); } } }),
         btn('Approve', { class: 'btn sm pri', onclick: () => approve(a) })) : h('span', { class: 'mut' }, 'Analysts approve'))
@@ -621,11 +626,11 @@ async function pWatchlist(el) {
     h('div', { css: { flex: '2 1 280px' } }, h('label', { class: 'f', for: 'ioc-n' }, 'Why it matters (optional)'), h('input', { id: 'ioc-n', name: 'n', placeholder: 'Source of the report, campaign name…' })),
     h('div', { css: { marginBottom: '16px' } }, btn('Add to watchlist', { type: 'submit', class: 'btn pri' }, 'plus')));
   el.append(
-    can('analyst') ? h('section', { class: 'sec flush' }, f, err, h('p', { class: 'mut small', css: { marginTop: '-4px' } }, 'A match in logs ingested after you add an indicator raises a critical alert.')) : note('info', 'info', 'Analysts and administrators can edit the watchlist.'),
+    can('watchlist.manage') ? h('section', { class: 'sec flush' }, f, err, h('p', { class: 'mut small', css: { marginTop: '-4px' } }, 'A match in logs ingested after you add an indicator raises a critical alert.')) : note('info', 'info', 'Analysts and administrators can edit the watchlist.'),
     h('section', { class: 'sec' }, h('header', { class: 'sec-h' }, h('div', {}, h('h2', {}, 'Indicators'), h('p', {}, plural(items.length, 'indicator')))),
       items.length ? h('div', { class: 'scroll' }, h('table', { class: 'tbl mid' }, h('thead', {}, h('tr', {}, ['Indicator', 'Type', 'Note', 'Added', ''].map(t => h('th', {}, t)))),
         h('tbody', {}, items.map(i => h('tr', {}, h('td', { class: 'mono' }, i.value), h('td', {}, h('span', { class: 'tag' }, i.kind)), h('td', { class: 'tx2' }, i.note || h('span', { class: 'dim' }, 'No note')), h('td', { class: 'mut' }, `${i.added_by}, ${ago(i.ts)}`),
-          h('td', { class: 'act' }, can('analyst') ? btn('Remove', { class: 'btn sm ghost', onclick: async () => { try { await api('/iocs/' + i.id, { method: 'DELETE' }); toast(`Removed ${i.value}`); render(); } catch (x) { toast(x.message, true); } } }) : null))))))
+          h('td', { class: 'act' }, can('watchlist.manage') ? btn('Remove', { class: 'btn sm ghost', onclick: async () => { try { await api('/iocs/' + i.id, { method: 'DELETE' }); toast(`Removed ${i.value}`); render(); } catch (x) { toast(x.message, true); } } }) : null))))))
         : empty('The watchlist is empty', 'Add known-bad IPs or domains from threat reports. A match raises a critical alert.')));
 }
 
@@ -643,8 +648,9 @@ async function pAudit(el) {
     } catch (x) { msg.replaceChildren(errBox(x.message)); }
     busy(b, false);
   } }, 'check');
+  if (!can('logs.view_system')) el.append(note('info', 'info', can('logs.view_team') ? 'You see your team\'s activity. Payment, licence, failed sign-in and system entries are kept for the RiskByte developer.' : 'You see your own activity. Payment, licence and system entries are kept for the RiskByte developer.'));
   el.append(h('div', { class: 'integrity' }, seal, msg, verify,
-      can('admin') ? h('a', { class: 'btn', href: '/api/audit/export', download: '' }, icon('download', 15), 'Export signed log') : null),
+      can('logs.export') ? h('a', { class: 'btn', href: '/api/audit/export', download: '' }, icon('download', 15), 'Export signed log') : null),
     rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['#', 'When', 'Who', 'What', 'Detail', 'Hash'].map(t => h('th', {}, t)))),
       h('tbody', {}, rows.map(r => h('tr', {}, h('td', { class: 'mut' }, r.id), h('td', { class: 'mono' }, when(r.ts)), h('td', {}, r.actor === 'riskbyte-agent' ? h('span', { class: 'tag agent' }, 'Agent') : r.actor),
         h('td', {}, r.action.replace(/_/g, ' ')), h('td', { class: 'tx2' }, r.detail), h('td', { class: 'mono mut', title: r.hash }, r.hash.slice(0, 12))))))) : empty('No entries yet', 'Sign-ins, uploads and decisions are recorded here.'));
@@ -669,23 +675,23 @@ async function pTeam(el) {
       h('label', { class: 'f' }, 'Full name'), h('input', { name: 'nm', required: true, maxlength: 80 }),
       h('label', { class: 'f' }, 'Email'), h('input', { name: 'e', type: 'email', required: true }),
       h('label', { class: 'f' }, 'Temporary password'), pwInput({ name: 'p', required: true, minlength: 12, autocomplete: 'new-password' }), h('p', { class: 'hint' }, 'At least 12 characters. They can change it after signing in.'),
-      h('label', { class: 'f' }, 'Role'), h('select', { name: 'r' }, h('option', { value: 'analyst' }, 'Analyst: triage, propose and approve'), h('option', { value: 'viewer' }, 'Viewer: read only'), h('option', { value: 'admin' }, 'Admin: everything, including the team')),
+      h('label', { class: 'f' }, 'Role'), h('select', { name: 'r' }, h('option', { value: 'analyst' }, 'Analyst: upload, triage, propose and approve'), h('option', { value: 'member' }, 'Team member: read only, sees alerts assigned to them'), h('option', { value: 'admin' }, 'Admin: everyone\'s alerts, the team and the subscription')),
       err, foot(btn('Cancel', { class: 'btn ghost', onclick: () => close() }), btn('Add teammate', { type: 'submit', class: 'btn pri' })));
     close = modal('Add a teammate', f);
   };
-  el.actions.append(btn('Add teammate', { class: 'btn pri', onclick: invite }, 'plus'));
-  el.append(note('info', 'info', 'People create their own accounts from the sign-in page. Each person sees only the logs they upload and the alerts, actions and watchlist that come from them; administrators see everyone\'s. Make someone a viewer to stop them uploading, or an administrator to let them see all data.'),
+  if (can('teams.manage')) el.actions.append(btn('Add teammate', { class: 'btn pri', onclick: invite }, 'plus'));
+  el.append(note('info', 'info', 'People create their own accounts from the sign-in page. Analysts see the logs they upload and the alerts assigned to them; team members see only the alerts assigned to them; administrators see everyone\'s. Payment records and system logs are kept for the RiskByte developer.'),
     h('section', { class: 'sec', css: { marginTop: '28px', borderTop: '0', paddingTop: '0' } }, h('header', { class: 'sec-h' }, h('div', {}, h('h2', {}, 'Members'), h('p', {}, plural(users.length, 'member')))),
       h('div', { class: 'scroll' }, h('table', { class: 'tbl mid' }, h('thead', {}, h('tr', {}, ['Member', 'Role', 'Status', ''].map(t => h('th', {}, t)))),
         h('tbody', {}, users.map(u => {
-          const self = u.email === me.email;
-          const rs = h('select', { class: 'sm', disabled: self, 'aria-label': 'Role for ' + u.email, onchange: async e => { try { await api(`/users/${u.id}/role`, { method: 'POST', body: { role: e.target.value } }); toast(`${u.email} is now ${e.target.value}`); } catch (x) { toast(x.message, true); render(); } } },
-            ['admin', 'analyst', 'viewer'].map(r => h('option', { value: r }, r[0].toUpperCase() + r.slice(1))));
-          rs.value = u.role;
+          const self = u.email === me.email, locked = self || u.developer || !can('teams.manage');
+          const rs = u.developer ? pill('p-info nodot', 'Developer') : h('select', { class: 'sm', disabled: locked, 'aria-label': 'Role for ' + u.email, onchange: async e => { try { await api(`/users/${u.id}/role`, { method: 'POST', body: { role: e.target.value } }); toast(`${u.email} is now ${e.target.value}`); } catch (x) { toast(x.message, true); render(); } } },
+            [['admin', 'Administrator'], ['analyst', 'Analyst'], ['member', 'Team member']].map(([r, l]) => h('option', { value: r }, l)));
+          if (!u.developer) rs.value = u.role;
           return h('tr', {}, h('td', {}, h('div', { class: 'member' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(u.name || u.email)),
-              h('div', {}, h('b', {}, (u.name || u.email.split('@')[0]) + (self ? ' (you)' : '')), h('div', { class: 'cell-sub' }, u.email)))), h('td', {}, rs),
+              h('div', {}, h('b', {}, (u.name || u.email.split('@')[0]) + (self ? ' (you)' : '')), h('div', { class: 'cell-sub' }, u.developer ? 'RiskByte developer, managed by RiskByte' : u.email)))), h('td', {}, rs),
             h('td', {}, u.locked ? h('span', { class: 'status-dot bad' }, 'Locked for 5 min') : h('span', { class: 'status-dot' }, 'Active')),
-            h('td', { class: 'act' }, self ? null : btn('Remove', { class: 'btn sm danger', onclick: async () => { if (!(await confirmBox(`Remove ${u.email}?`, 'They will be signed out immediately and can no longer sign in.', 'Remove'))) return; try { await api('/users/' + u.id, { method: 'DELETE' }); toast(`Removed ${u.email}`); render(); } catch (x) { toast(x.message, true); } } })));
+            h('td', { class: 'act' }, locked ? null : btn('Remove', { class: 'btn sm danger', onclick: async () => { if (!(await confirmBox(`Remove ${u.email}?`, 'They will be signed out immediately and can no longer sign in.', 'Remove'))) return; try { await api('/users/' + u.id, { method: 'DELETE' }); toast(`Removed ${u.email}`); render(); } catch (x) { toast(x.message, true); } } })));
         }))))));
 }
 function confirmBox(title, text, yes) {
@@ -708,22 +714,22 @@ function track(o) {
   const st = o.status, sent = ['pending_verification', 'paid', 'rejected'].includes(st);
   const steps = [
     ['done', 'Order created', when(o.created)],
-    [sent ? 'done' : st === 'failed' ? 'fail' : 'now', st === 'failed' ? 'Payment failed' : 'Payment sent', sent ? `${o.method_label || 'Payment'}${o.txn && o.method !== 'demo' ? ', ref ' + o.txn : ''}` : st === 'failed' ? 'Try again or choose another method.' : 'Waiting for your payment details'],
-    [st === 'paid' ? 'done' : st === 'pending_verification' ? 'now' : st === 'rejected' ? 'fail' : '', st === 'rejected' ? 'Payment rejected' : 'Under review', st === 'rejected' ? 'We could not match this payment. Check the reference and send it again.' : 'We match the payment against our account'],
-    [st === 'paid' ? 'done' : '', 'Verified', st === 'paid' ? (o.paid ? when(o.paid) : 'Licence issued') : 'Your licence key is issued after this step'],
+    [sent ? 'done' : st === 'failed' ? 'fail' : 'now', st === 'failed' ? 'Payment failed' : 'Payment sent', sent ? (o.method_label ? `${o.method_label}${o.txn && o.method !== 'demo' ? ', ref ' + o.txn : ''}` : 'Payment details sent for review') : st === 'failed' ? 'Try again or choose another method.' : 'Waiting for your payment details'],
+    [st === 'paid' ? 'done' : st === 'pending_verification' ? 'now' : st === 'rejected' ? 'fail' : '', st === 'rejected' ? 'Payment rejected' : 'Under review', st === 'rejected' ? (o.note || 'We could not match this payment.') + ' Check the reference and send it again.' : 'RiskByte matches the payment against its account'],
+    [st === 'paid' ? 'done' : '', 'Verified', st === 'paid' ? (o.paid ? `Plan switched on ${when(o.paid)}` : 'Plan switched on') : 'Your plan switches on after this step'],
   ];
   return h('ol', { class: 'track' }, steps.map(([c, t, d]) => h('li', { class: c }, h('span', { class: 'k' }, c === 'done' ? icon('check', 12) : c === 'fail' ? icon('x', 12) : null), h('div', {}, h('b', {}, t), d ? h('span', {}, d) : null))));
 }
 let billCycle = 'monthly';
 async function pBilling(el) {
-  const b = await api('/billing'); const admin = can('admin');
+  const b = await api('/billing'); const admin = can('billing.purchase'), dev = can('payments.view_sensitive');
   me.sub = { active: b.active, status: b.status, plan_name: b.plan_name, days_left: b.days_left, expires: b.expires };
   const head = b.status === 'free'
     ? (b.lapsed ? note('warn', 'billing', `Your ${b.lapsed_plan} plan has ended, so this workspace is on the Free plan now. Your data is kept; renew to lift the limits.`) : null)
     : b.active ? null
     : note('warn', 'billing', b.status === 'expired'
       ? (admin ? 'Your subscription has ended, so RiskByte is paused. Choose a plan and activate it to carry on; your data is kept.' : 'Your organisation\'s subscription has ended. Ask your administrator to renew it; your data is kept.')
-      : (admin ? 'Choose a plan for your organisation to start using RiskByte. After payment you receive a licence key; enter it below to unlock the workspace.' : 'Your organisation has not activated a RiskByte subscription yet. Ask your administrator to choose a plan.'));
+      : (admin ? 'Choose a plan for your organisation to start using RiskByte. Once RiskByte verifies your payment, the plan switches on automatically.' : 'Your organisation has not activated a RiskByte subscription yet. Ask your administrator to choose a plan.'));
   const STP = { free: ['Free', 'p-info'], active: ['Active', 'p-ok'], trial: ['Trial', 'p-info'], expired: ['Expired', 'p-bad'], none: ['No plan', 'p-mut'] };
   const copyWs = h('button', { type: 'button', class: 'iconbtn', title: 'Copy workspace ID', 'aria-label': 'Copy workspace ID', onclick: () => { navigator.clipboard && navigator.clipboard.writeText(b.workspace_id); toast('Workspace ID copied'); } }, icon('copy', 14));
   const meterOf = (used, cap, label) => h('div', {}, h('span', { class: 'v' }, nf(used), cap ? h('span', {}, ` / ${nf(cap)}`) : null), h('span', { class: 'l' }, label),
@@ -738,7 +744,7 @@ async function pBilling(el) {
       b.status === 'free' ? [meterOf(b.usage.uploads, b.limits.uploads, 'Uploads this month'), meterOf(b.usage.events, b.limits.events, 'Events this month')] : null));
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Billing period' },
     ['monthly', 'yearly'].map(c => h('button', { type: 'button', class: billCycle === c ? 'on' : '', 'aria-pressed': String(billCycle === c), onclick: () => { billCycle = c; render(); } }, c === 'monthly' ? 'Monthly' : 'Yearly, 2 months free')));
-  const countrySel = admin ? h('label', { class: 'country' }, icon('globe', 15), h('span', { class: 'sr' }, 'Organisation country'), h('select', { onchange: async e => {
+  const countrySel = can('settings.manage') && b.countries ? h('label', { class: 'country' }, icon('globe', 15), h('span', { class: 'sr' }, 'Organisation country'), h('select', { onchange: async e => {
       try { const p = await api('/billing/profile', { method: 'POST', body: { country: e.target.value } }); toast(`Prices now in ${p.currency}.`); render(); } catch (x) { toast(x.message, true); } } },
     b.countries.map(c => h('option', { value: c.code, selected: c.code === b.country || null }, `${c.name} (${c.currency})`)))) : null;
   const order = async (p, bt) => {
@@ -770,26 +776,40 @@ async function pBilling(el) {
     h('label', { class: 'f', for: 'lic-k' }, 'Licence key'),
     h('textarea', { id: 'lic-k', name: 'k', rows: 3, required: true, spellcheck: 'false', placeholder: 'RB1.…', oninput: e => e.target.removeAttribute('aria-invalid') }), licErr,
     btn('Activate licence', { type: 'submit', class: 'btn pri' }, 'key'));
-  const orders = admin && b.orders.length ? sec('Orders and payments', 'Click an order to see its receipt and where it is in verification.', null,
-    h('div', { class: 'scroll' }, h('table', { class: 'tbl mid click' }, h('thead', {}, h('tr', {}, [['Reference'], ['Plan'], ['Amount', 'num'], ['Status'], ['Created'], ['']].map(([t, c]) => h('th', { class: c }, t)))),
+  const review = b.orders ? b.orders.filter(o => o.status === 'pending_verification').length : 0;
+  const cols = dev ? [['Reference'], ['Plan'], ['Amount', 'num'], ['Paid with'], ['Placed by'], ['Status'], ['Created'], ['']] : [['Reference'], ['Plan'], ['Amount', 'num'], ['Status'], ['Created'], ['']];
+  const orders = b.orders && b.orders.length ? sec(dev ? 'Payments to review' : 'Orders and payments',
+    dev ? `${review ? plural(review, 'payment') + ' waiting for you. ' : ''}Verify a payment once it reaches the RiskByte account; that switches the plan on straight away.` : 'Click an order to see where it is in verification.', null,
+    h('div', { class: 'scroll' }, h('table', { class: 'tbl mid click' }, h('thead', {}, h('tr', {}, cols.map(([t, c]) => h('th', { class: c }, t)))),
       h('tbody', {}, b.orders.map(o => h('tr', { tabindex: 0, onclick: e => { if (!e.target.closest('button')) orderModal(o, b); }, onkeydown: e => { if (e.key === 'Enter') orderModal(o, b); } },
         h('td', { class: 'mono' }, o.ref), h('td', {}, `${o.plan_name}`, h('div', { class: 'cell-sub' }, o.cycle === 'yearly' ? 'Yearly' : 'Monthly')), h('td', { class: 'num' }, money(o.amount, o.currency)),
-        h('td', {}, orderPill(o), o.txn && o.method !== 'demo' ? h('div', { class: 'cell-sub' }, `${o.method_label}${o.bank ? ', ' + o.bank : ''}`) : null),
-        h('td', { class: 'mut' }, when(o.created)), h('td', { class: 'act' }, o.status === 'awaiting_payment' ? btn('Pay', { class: 'btn sm pri', onclick: () => payModal(o, b) }) : btn(o.status === 'paid' ? 'Receipt' : 'Details', { class: 'btn sm ghost', onclick: () => orderModal(o, b) }))))))))
+        dev ? [h('td', {}, o.txn ? [o.method_label, h('div', { class: 'cell-sub mono' }, `${o.bank ? o.bank + ', ' : ''}${o.txn}`)] : h('span', { class: 'dim' }, 'Not sent')), h('td', { class: 'tx2' }, o.created_by)] : null,
+        h('td', {}, orderPill(o), o.status === 'rejected' && o.note ? h('div', { class: 'cell-sub' }, o.note) : null),
+        h('td', { class: 'mut' }, when(o.created)),
+        h('td', { class: 'act' }, dev && o.status === 'pending_verification' ? btn('Review', { class: 'btn sm pri', onclick: () => orderModal(o, b) })
+          : o.status === 'awaiting_payment' && admin ? btn('Pay', { class: 'btn sm pri', onclick: () => payModal(o, b) }) : btn(o.status === 'paid' ? 'Receipt' : 'Details', { class: 'btn sm ghost', onclick: () => orderModal(o, b) }))))))))
     : null;
   el.append(head ? h('div', { css: { marginBottom: '28px' } }, head) : null, summary, plans,
-    admin ? sec(b.active ? 'Renew or upgrade with a licence key' : 'Activate a licence key', 'After your payment is verified you receive a licence key that starts with RB1. It only works for this workspace.', null, lic) : null, orders);
+    admin ? sec('Have a licence key?', 'Plans switch on by themselves once RiskByte verifies your payment. If RiskByte sent you a licence key instead, paste it here. It only works for this workspace.', null, lic) : null, orders);
 }
 function orderModal(o, b) {
   let close;
+  const dev = can('payments.verify'), sensitive = can('payments.view_sensitive'), buyer = can('billing.purchase');
+  const MSG = { paid: 'Payment verified and the plan is on.', pending_verification: 'RiskByte is checking this payment. It is not confirmed yet.', awaiting_payment: 'No payment has been sent for this order yet.', rejected: o.note || 'This payment could not be matched.' };
+  const rows = [['Reference', h('span', { class: 'mono' }, o.ref)], ['Amount', money(o.amount, o.currency)], ['Plan', `${o.plan_name}, ${o.cycle}`], ['Workspace', h('span', { class: 'mono' }, b.workspace_id)]];
+  if (sensitive) rows.push(['Paid with', o.txn || o.status === 'paid' ? `${o.method_label || '–'}${o.bank ? ', ' + o.bank : ''}` : 'Not sent yet'], ['Payment reference', o.txn && o.method !== 'demo' ? h('span', { class: 'mono' }, o.txn) : '–'], ['Placed by', o.created_by]);
+  rows.push(['Created', when(o.created)], ['Verified', o.status === 'paid' && o.paid ? when(o.paid) : 'Not yet']);
+  const err = h('div'), reason = h('textarea', { rows: 2, maxlength: 200, placeholder: 'What the buyer should check, for example: no JazzCash payment with this reference', 'aria-label': 'Reason for rejecting' });
+  const rejectBox = h('div', { css: { display: 'none', marginTop: '18px' } }, h('label', { class: 'f' }, 'Why is it rejected? The buyer sees this.'), reason);
+  const act = async (bt, path, body, done) => { err.replaceChildren(); busy(bt, true, 'Saving…'); try { await api(`/billing/orders/${o.id}/${path}`, { method: 'POST', body }); close(); toast(done); render(); } catch (x) { err.append(errBox(x.message)); busy(bt, false); } };
+  const rejectBtn = btn('Reject', { class: 'btn danger', onclick: e => { if (rejectBox.style.display === 'none') { rejectBox.style.display = ''; reason.focus(); e.currentTarget.lastChild.textContent = 'Reject payment'; return; } act(e.currentTarget, 'reject', { reason: reason.value }, `Rejected ${o.ref}. The buyer can send the payment again.`); } });
   const body = h('div', {},
-    h('div', { class: 'row', css: { marginBottom: '18px' } }, orderPill(o), h('span', { class: 'mut small' }, o.status === 'paid' ? 'Payment verified. Your licence key has been issued.' : o.status === 'pending_verification' ? 'We are checking this payment. It is not confirmed yet.' : o.status === 'awaiting_payment' ? 'No payment has been sent for this order yet.' : '')),
-    h('dl', { class: 'receipt' }, [['Reference', h('span', { class: 'mono' }, o.ref)], ['Amount', money(o.amount, o.currency)], ['Plan', `${o.plan_name}, ${o.cycle}`], ['Workspace', h('span', { class: 'mono' }, b.workspace_id)],
-      ['Payment method', o.txn || o.status === 'paid' ? `${o.method_label || '–'}${o.bank ? ', ' + o.bank : ''}` : 'Not sent yet'], ['Payment reference', o.txn && o.method !== 'demo' ? h('span', { class: 'mono' }, o.txn) : '–'],
-      ['Created', when(o.created)], ['Verified', o.status === 'paid' && o.paid ? when(o.paid) : 'Not yet']].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
-    h('h3', { css: { marginBottom: '14px' } }, 'Progress'), track(o),
+    h('div', { class: 'row', css: { marginBottom: '18px' } }, orderPill(o), h('span', { class: 'mut small' }, MSG[o.status] || '')),
+    h('dl', { class: 'receipt' }, rows.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
+    h('h3', { css: { marginBottom: '14px' } }, 'Progress'), track(o), rejectBox, err,
     foot(btn('Close', { class: 'btn ghost', onclick: () => close() }),
-      o.status === 'awaiting_payment' ? btn('Pay now', { class: 'btn pri', onclick: () => { close(); payModal(o, b); } }) : o.status === 'pending_verification' || o.status === 'rejected' || o.status === 'failed' ? btn('Update payment details', { class: 'btn', onclick: () => { close(); payModal(o, b); } }) : null));
+      dev && o.status === 'pending_verification' ? [rejectBtn, btn('Verify payment', { class: 'btn pri', onclick: e => act(e.currentTarget, 'verify', {}, `Verified ${o.ref}. The ${o.plan_name} plan is on.`) }, 'check')]
+      : !buyer ? null : o.status === 'awaiting_payment' ? btn('Pay now', { class: 'btn pri', onclick: () => { close(); payModal(o, b); } }) : o.status === 'pending_verification' || o.status === 'rejected' || o.status === 'failed' ? btn(o.status === 'rejected' ? 'Send payment again' : 'Update payment details', { class: 'btn', onclick: () => { close(); payModal(o, b); } }) : null));
   close = modal(`Order ${o.ref}`, body);
 }
 function payModal(o, b) {
@@ -805,7 +825,7 @@ function payModal(o, b) {
     if (f.bk && !f.bk.value) return fieldErr(f, 'bk', 'Choose the bank you paid from.', err);
     if (!f.t.value.trim()) return fieldErr(f, 't', 'Enter the reference from your receipt so we can find the payment.', err);
     busy(bt, true, 'Sending…');
-    try { await api(`/billing/orders/${o.id}/payment`, { method: 'POST', body: { method: pick, reference: f.t.value, bank: f.bk ? f.bk.value : '' } }); close(); toast(`Payment details sent for ${o.ref}. It is now under review; your licence key follows once it is verified.`); render(); }
+    try { await api(`/billing/orders/${o.id}/payment`, { method: 'POST', body: { method: pick, reference: f.t.value, bank: f.bk ? f.bk.value : '' } }); close(); toast(`Payment details sent for ${o.ref}. It is now under review; your plan switches on once RiskByte verifies it.`); render(); }
     catch (x) { err.append(errBox(x.message)); busy(bt, false); }
   } });
   function show() {

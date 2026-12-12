@@ -1,6 +1,6 @@
 """RiskByte tests. Run on SQLite by default; set DATABASE_URL to a throwaway Postgres database to run the same suite there."""
 import os, io, json, sqlite3, tempfile, zipfile
-os.environ["RB_DATA"] = tempfile.mkdtemp(); os.environ["RB_RSA_BITS"] = "2048"; os.environ["OLLAMA_URL"] = "http://127.0.0.1:9"
+os.environ["RB_DATA"] = tempfile.mkdtemp(); os.environ["RB_DEVELOPER_EMAILS"] = "dev@riskbyte.io"; os.environ["RB_RSA_BITS"] = "2048"; os.environ["OLLAMA_URL"] = "http://127.0.0.1:9"
 import base64, time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -36,6 +36,16 @@ def adm():
     sub = c.get("/api/session").json()["subscription"]; assert sub["active"] is True and sub["status"] == "free"
     assert c.get("/api/alerts").status_code == 200 and c.get("/api/billing").json()["plan"] == "free"
     r = c.post("/api/billing/activate", json={"licence": licence("enterprise", ref="RB-ENT001")}); assert r.status_code == 200 and r.json()["active"] is True, r.text
+    return c
+
+@pytest.fixture(scope="module")
+def dev(adm):
+    """The platform developer. The email is reserved, so it can only sign up while RB_DEVELOPER_SETUP=1."""
+    assert signup("dev@riskbyte.io").status_code == 403
+    os.environ["RB_DEVELOPER_SETUP"] = "1"
+    try: assert signup("dev@riskbyte.io", name="Kiran (developer)").status_code == 200
+    finally: del os.environ["RB_DEVELOPER_SETUP"]
+    c = mk(); login(c, "dev@riskbyte.io"); assert c.get("/api/me").json()["role"] == "developer"
     return c
 
 # ---- accounts ----
@@ -195,8 +205,9 @@ def test_log_injection_text_is_data_and_ai_degrades(adm):
     assert adm.post(f"/api/alerts/{aid}/ai").json()["available"] is False
 
 # ---- audit ----
-def test_export_is_download(adm):
-    r = adm.get("/api/audit/export"); assert r.status_code == 200 and "attachment" in r.headers["content-disposition"] and "BEGIN PUBLIC KEY" in r.json()["public_key"]
+def test_export_is_download(adm, dev):
+    assert adm.get("/api/audit/export").status_code == 403                       # the complete signed log is developer-only
+    r = dev.get("/api/audit/export"); assert r.status_code == 200 and "attachment" in r.headers["content-disposition"] and "BEGIN PUBLIC KEY" in r.json()["public_key"]
 def test_audit_chain_then_tamper(adm):
     assert adm.get("/api/audit/verify").json()["ok"] is True
     if db.PG:
@@ -283,7 +294,7 @@ def test_users_see_only_their_own_data(adm):
 
 
 # ---- subscriptions ----
-def test_billing_plans_and_order_flow(adm):
+def test_billing_plans_and_order_flow(adm, dev):
     b = adm.get("/api/billing").json()
     assert [p["id"] for p in b["plans"]] == ["free", "starter", "professional", "enterprise"] and b["plans"][1]["monthly"] == 15000 and b["plans"][2]["yearly"] == 350000
     assert b["workspace_id"].startswith("WS-") and b["status"] == "active" and b["plan"] == "enterprise" and b["seats"] == 0
@@ -295,7 +306,8 @@ def test_billing_plans_and_order_flow(adm):
     r = adm.post(f"/api/billing/orders/{o['id']}/payment", json={"method": "jazzcash", "reference": "JC-889201"}); assert r.status_code == 200 and r.json()["status"] == "pending_verification"
     assert adm.post("/api/billing/orders/99999/payment", json={"method": "jazzcash", "reference": "JC-889201"}).status_code == 404
     assert adm.post(f"/api/billing/orders/{o['id']}/demo-pay").status_code == 403                 # instant payment only in demo mode
-    acts = [a["action"] for a in adm.get("/api/audit").json()]; assert "order_created" in acts and "payment_submitted" in acts
+    acts = [a["action"] for a in adm.get("/api/audit").json()]; assert "order_created" not in acts and "payment_submitted" not in acts   # payment entries are developer-only
+    acts = [a["action"] for a in dev.get("/api/audit").json()]; assert "order_created" in acts and "payment_submitted" in acts
 
 def test_only_admins_buy_and_others_see_status(adm):
     assert signup("buyer@x.io").status_code == 200; c = mk(); login(c, "buyer@x.io")
@@ -315,11 +327,12 @@ def test_licence_keys_are_checked(adm):
     r = bad(licence(ws="WS-00000000")); assert r.status_code == 400 and "workspace" in r.json()["detail"]
     assert bad(licence(expires=time.time() - 10)).status_code == 400
     assert bad(licence("enterprise", ref="RB-ENT001")).json()["detail"] == "This licence key has already been used"
-    n = len(adm.get("/api/users").json())
+    n = B.user_count()                                                                             # seats never count the developer
     r = bad(licence("starter", seats=n - 1)); assert r.status_code == 400 and "allows" in r.json()["detail"]
 
 def test_seat_limit_and_expiry_fall_back_to_free(adm):
-    n = len(adm.get("/api/users").json())
+    from app import billing as B
+    n = B.user_count()
     assert adm.post("/api/billing/activate", json={"licence": licence("starter", seats=n + 1, months=1)}).json()["seats"] == n + 1
     assert signup("seat1@x.io").status_code == 200
     r = signup("seat2@x.io"); assert r.status_code == 403 and "allows" in r.json()["detail"]
@@ -349,23 +362,25 @@ def test_trial_when_configured(tmp_path, monkeypatch):
     st = B.state(); assert st["status"] == "trial" and st["active"] and 13 <= st["days_left"] <= 14
     with db.tx() as t: t.x("update meta set v=? where k='subscription'", (saved,))
 
-def test_payment_methods_and_banks(adm, monkeypatch):
+def test_payment_methods_and_banks(adm, dev, monkeypatch):
+    full = lambda oid: next(x_ for x_ in dev.get("/api/billing").json()["orders"] if x_["id"] == oid)
     b = adm.get("/api/billing").json(); ids = [m["id"] for m in b["methods"]]
     assert {"bank_transfer", "raast", "easypaisa", "jazzcash", "nayapay", "sadapay", "card", "google_pay", "apple_pay"} <= set(ids) and "paypal" not in ids
     assert "Meezan Bank" in b["banks"] and "Habib Bank (HBL)" in b["banks"] and all(m["payee"] and m["ref"] for m in b["methods"])
     o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json(); pay = lambda **k: adm.post(f"/api/billing/orders/{o['id']}/payment", json=k)
     assert pay(method="bank_transfer", reference="IBFT-55120934").status_code == 400                    # which bank is required
     assert pay(method="raast", reference="RAAST-9920031", bank="Not A Bank").status_code == 400
-    r = pay(method="raast", reference="RAAST-9920031", bank="Meezan Bank"); assert r.status_code == 200 and r.json()["bank"] == "Meezan Bank" and r.json()["method_label"] == "Raast"
-    r = pay(method="nayapay", reference="NP-77812", bank="Meezan Bank"); assert r.status_code == 200 and r.json()["bank"] == ""   # wallets ignore the bank
+    r = pay(method="raast", reference="RAAST-9920031", bank="Meezan Bank"); assert r.status_code == 200 and "bank" not in r.json() and "txn" not in r.json()   # the buyer never gets payment details back
+    assert full(o["id"])["bank"] == "Meezan Bank" and full(o["id"])["method_label"] == "Raast"
+    r = pay(method="nayapay", reference="NP-77812", bank="Meezan Bank"); assert r.status_code == 200 and full(o["id"])["bank"] == ""   # wallets ignore the bank
     assert pay(method="paypal", reference="PP-5XY12345").status_code == 400                             # off unless the vendor switches it on
     monkeypatch.setenv("RB_PAY_METHODS", "paypal,apple_pay"); monkeypatch.setenv("RB_PAY_DETAILS", '{"paypal": "pay@riskbyte.example"}')
     m = {x["id"]: x for x in adm.get("/api/billing").json()["all_methods"]}
     assert list(m) == ["paypal", "apple_pay"] and m["paypal"]["payee"] == "pay@riskbyte.example"
     assert pay(method="paypal", reference="PP-5XY12345").status_code == 400                             # PayPal is for foreign-currency orders only
     o2 = adm.post("/api/billing/orders", json={"plan": "enterprise"}, headers={"x-vercel-ip-country": "US"}).json(); assert o2["currency"] == "USD"
-    assert adm.post(f"/api/billing/orders/{o2['id']}/payment", json={"method": "paypal", "reference": "PP-5XY12345"}).json()["method_label"] == "PayPal"
-    assert "via PayPal" in adm.get("/api/audit").json()[0]["detail"]
+    assert adm.post(f"/api/billing/orders/{o2['id']}/payment", json={"method": "paypal", "reference": "PP-5XY12345"}).status_code == 200 and full(o2["id"])["method_label"] == "PayPal"
+    assert "via PayPal" in dev.get("/api/audit").json()[0]["detail"]
 
 def test_prices_and_methods_follow_the_organisations_country(adm):
     b = adm.get("/api/billing").json(); assert b["currency"] == "PKR" and b["country"] == "PK" and b["plans"][1]["monthly"] == 15000
@@ -376,7 +391,7 @@ def test_prices_and_methods_follow_the_organisations_country(adm):
     assert o["currency"] == "GBP" and o["amount"] == 239
     pay = lambda **k: adm.post(f"/api/billing/orders/{o['id']}/payment", json=k)
     assert pay(method="jazzcash", reference="JC-12345").status_code == 400                    # rupee wallets are not offered for pound orders
-    assert pay(method="intl_wire", reference="SWIFT-889912").json()["method_label"] == "International bank transfer (SWIFT)"
+    assert pay(method="intl_wire", reference="SWIFT-889912").json()["status"] == "pending_verification"
     assert adm.post("/api/billing/profile", json={"country": "XX"}).status_code == 400
     p = adm.post("/api/billing/profile", json={"country": "us"}).json(); assert p == {"country": "US", "currency": "USD"}
     b = adm.get("/api/billing", headers={"x-vercel-ip-country": "DE"}).json(); assert b["currency"] == "USD" and b["country_chosen"] is True   # a choice beats detection
@@ -412,9 +427,9 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
     assert hook(ev).json()["status"] == "activated"
     assert hook(ev).json()["status"] == "already paid"                                               # Paddle retries are harmless
     paid = [x for x in adm.get("/api/billing").json()["orders"] if x["id"] == o["id"]][0]
-    assert paid["status"] == "paid" and paid["txn"] == "txn_01abc" and paid["method_label"] == "Paid online (Paddle)"
+    assert paid["status"] == "paid" and "txn" not in paid and "method_label" not in paid                 # the buyer sees progress, not payment records
     assert adm.get("/api/billing").json()["plan"] == "enterprise" and adm.get("/api/alerts").status_code == 200
-    assert "paid online USD 29900" in adm.get("/api/audit").json()[0]["detail"]
+    assert all("paid online" not in e["detail"] for e in adm.get("/api/audit").json())
     o3 = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
     assert adm.post(f"/api/billing/orders/{o3['id']}/checkout").json()["pw_customer"] == "ctm_01xyz"     # Paddle Retain gets Paddle's customer ID
 

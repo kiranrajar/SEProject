@@ -177,7 +177,7 @@ def check_quota(new_events):
 
 def state():
     s, e, now = current(), effective(), time.time()
-    used = q("select count(*) n from users", one=True)["n"]
+    used = user_count()
     if not e: return {"active": False, "status": "expired" if s else "none", "plan": None, "plan_name": "No plan", "seats": None, "used_seats": used, "expires": None, "days_left": 0}
     if e["plan"] == "free":
         return {"active": True, "status": "free", "plan": "free", "plan_name": "Free", "seats": e["seats"], "used_seats": used, "expires": None, "days_left": None,
@@ -191,6 +191,12 @@ def state():
 def is_active(): return effective() is not None
 
 
+def user_count(t=None):
+    """People who take a seat: everyone except the platform developer, who operates RiskByte rather than using a seat."""
+    from .perms import is_developer
+    return sum(1 for u in (t.q if t else q)("select email from users") if not is_developer(u["email"]))
+
+
 def seat_check(t, adding=1):
     """Refuse a new account when the plan's user limit is reached (the Free tier allows 2 users)."""
     row = t.q("select v from meta where k='subscription'", one=True); s = json.loads(row["v"]) if row else None
@@ -198,7 +204,7 @@ def seat_check(t, adding=1):
         if not free_on(): return
         s = dict(FREE)
     if s["seats"]:
-        n = t.q("select count(*) n from users", one=True)["n"]
+        n = user_count(t)
         if n + adding > s["seats"]:
             raise PermissionError(f"Your organisation's {PLANS.get(s['plan'], {}).get('name', 'current')} plan allows {s['seats']} users, and all are in use. "
                                   "An administrator can upgrade the plan on the Subscription page.")
@@ -214,7 +220,7 @@ def create_order(plan, cycle, who, detected_country=""):
     if plan == "free": raise ValueError("The Free plan needs no order: every workspace has it until it chooses a paid plan")
     if plan not in PLANS: raise ValueError("Choose Starter, Professional or Enterprise")
     if cycle not in CYCLES: raise ValueError("Choose monthly or yearly billing")
-    users = q("select count(*) n from users", one=True)["n"]
+    users = user_count()
     if PLANS[plan]["seats"] and users > PLANS[plan]["seats"]:
         raise ValueError(f"This workspace already has {users} users, but the {PLANS[plan]['name']} plan allows {PLANS[plan]['seats']}. Choose a larger plan or remove some users first.")
     cur = profile(detected_country)["currency"]; amount = price(plan, cycle, cur)
@@ -242,7 +248,7 @@ def submit_payment(oid, method, txn, who, bank=""):
     if METHODS[method].get("bank"):
         if bank not in BANKS: raise ValueError("Choose the bank you paid from")
     else: bank = ""
-    x("update orders set status='pending_verification', method=?, txn=?, bank=? where id=?", (method, txn, bank, oid))
+    x("update orders set status='pending_verification', method=?, txn=?, bank=?, note='' where id=?", (method, txn, bank, oid))
     audit(who, "payment_submitted", f"{o['ref']} via {METHODS[method]['label']}{' (' + bank + ')' if bank else ''} txn={txn}")
     return order(oid)
 
@@ -259,6 +265,32 @@ def demo_pay(oid, who):
         _activate(t, o["plan"], PLANS[o["plan"]]["seats"], base + months * 30 * DAY, o["ref"], who, "demo")
     audit(who, "subscription_activated", f"{o['ref']} {o['plan']} (demo payment)")
     return state()
+
+
+def verify_payment(oid, who):
+    """The developer has matched the payment to our account: activate the plan straight away (single-workspace deployment)."""
+    o = order(oid)
+    if o["status"] != "pending_verification": raise ValueError("Only payments that are under review can be verified")
+    months = CYCLES[o["cycle"]][0]
+    with db.tx() as t:
+        t.lock(424206)
+        users = user_count(t)
+        if PLANS[o["plan"]]["seats"] and users > PLANS[o["plan"]]["seats"]:
+            raise ValueError(f"This workspace has {users} users, but the {PLANS[o['plan']]['name']} plan allows {PLANS[o['plan']]['seats']}")
+        cur = t.q("select v from meta where k='subscription'", one=True)
+        base = max(time.time(), json.loads(cur["v"])["expires"]) if cur and json.loads(cur["v"])["plan"] == o["plan"] else time.time()
+        _activate(t, o["plan"], PLANS[o["plan"]]["seats"], base + months * 30 * DAY, o["ref"], who, "verified")
+    audit(who, "payment_verified", f"{o['ref']} {o['plan']} {o['cycle']} {o['currency']} {o['amount']}")
+    return order(oid)
+
+
+def reject_payment(oid, who, reason):
+    o = order(oid)
+    if o["status"] != "pending_verification": raise ValueError("Only payments that are under review can be rejected")
+    reason = " ".join((reason or "").split())[:200] or "We could not match this payment to our account."
+    x("update orders set status='rejected', note=? where id=?", (reason, oid))
+    audit(who, "payment_rejected", f"{o['ref']}: {reason}")
+    return order(oid)
 
 
 # ---------- licence keys ----------
@@ -289,7 +321,7 @@ def activate_licence(key, who):
     with db.tx() as t:
         t.lock(424206)
         if t.q("select 1 from meta where k=?", ("licence:" + lic["ref"],), one=True): raise ValueError("This licence key has already been used")
-        users = t.q("select count(*) n from users", one=True)["n"]
+        users = user_count(t)
         if lic["seats"] and users > lic["seats"]: raise ValueError(f"This licence allows {lic['seats']} users, but the workspace has {users}. Remove some users first.")
         t.x("insert into meta(k,v) values(?,?)", ("licence:" + lic["ref"], str(time.time())))
         _activate(t, lic["plan"], lic["seats"], lic["exp"], lic["ref"], who, "licence")

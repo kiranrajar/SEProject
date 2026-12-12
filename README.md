@@ -41,6 +41,21 @@ Without a database the site explains how to connect one instead of offering sign
 
 Vercel limits uploads to about 4.5 MB per request and has no local LLM, so the optional AI features report that the model is unavailable.
 
+## Roles and permissions
+
+Authorisation lives in one place, `app/perms.py`. Every API endpoint names the permission it needs, and anything not granted is refused (deny by default). The interface reads the same permissions from `/api/session`, but the server is what enforces them.
+
+| Role | Who | Sees and does |
+|---|---|---|
+| Developer | The RiskByte operator only, by email (`RB_DEVELOPER_EMAILS`). Never stored, never assignable from the Team page. | Everything, including every order with payment references, banks and payers, payment verification and rejection, the full audit trail (payments, licences, failed sign-ins, system entries) and the signed export. Does not take a customer seat. |
+| Administrator | First account in a workspace, or promoted by an administrator | Everyone's alerts, events and actions, the team (add, remove, change roles, assign alerts), buying a plan and following its progress, team activity in the audit trail. No payment references, banks, payers or system log entries. |
+| Analyst | Default for people who sign up | Logs they upload and alerts assigned to them: upload, triage, notes, propose and decide responses, watchlist. Their own activity in the audit trail. |
+| Team member | Assigned by an administrator (the old "Viewer") | Read-only: only alerts assigned to them, with their evidence and actions, plus their own activity. |
+
+`RB_DEVELOPER_EMAILS` (default `kiranrajar00@gmail.com`) lists the developer accounts. These emails are reserved: nobody can sign up with them or add them from the Team page unless `RB_DEVELOPER_SETUP=1` is set while the developer creates the account. Set it only for that sign-up, then remove it.
+
+When an administrator sends payment details, the order goes to **Under review**. The developer opens it on the Subscription page and chooses **Verify payment** (the plan switches on at once) or **Reject** with a reason the administrator sees. `tests/test_roles.py` signs in as each role and probes every resource through the API; set `RB_ACCESS_REPORT=report.json` to save each check.
+
 ## Subscriptions
 
 One deployment is one organisation's workspace. Every workspace starts on the **Free** plan, so a company can try RiskByte
