@@ -347,3 +347,38 @@ def test_trial_when_configured(tmp_path, monkeypatch):
         monkeypatch.setenv("RB_TRIAL_DAYS", "14"); B.start_trial(t)
     st = B.state(); assert st["status"] == "trial" and st["active"] and 13 <= st["days_left"] <= 14
     with db.tx() as t: t.x("update meta set v=? where k='subscription'", (saved,))
+
+def test_payment_methods_and_banks(adm, monkeypatch):
+    b = adm.get("/api/billing").json(); ids = [m["id"] for m in b["methods"]]
+    assert {"bank_transfer", "raast", "easypaisa", "jazzcash", "nayapay", "sadapay", "card", "google_pay", "apple_pay"} <= set(ids) and "paypal" not in ids
+    assert "Meezan Bank" in b["banks"] and "Habib Bank (HBL)" in b["banks"] and all(m["payee"] and m["ref"] for m in b["methods"])
+    o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json(); pay = lambda **k: adm.post(f"/api/billing/orders/{o['id']}/payment", json=k)
+    assert pay(method="bank_transfer", reference="IBFT-55120934").status_code == 400                    # which bank is required
+    assert pay(method="raast", reference="RAAST-9920031", bank="Not A Bank").status_code == 400
+    r = pay(method="raast", reference="RAAST-9920031", bank="Meezan Bank"); assert r.status_code == 200 and r.json()["bank"] == "Meezan Bank" and r.json()["method_label"] == "Raast"
+    r = pay(method="nayapay", reference="NP-77812", bank="Meezan Bank"); assert r.status_code == 200 and r.json()["bank"] == ""   # wallets ignore the bank
+    assert pay(method="paypal", reference="PP-5XY12345").status_code == 400                             # off unless the vendor switches it on
+    monkeypatch.setenv("RB_PAY_METHODS", "paypal,apple_pay"); monkeypatch.setenv("RB_PAY_DETAILS", '{"paypal": "pay@riskbyte.example"}')
+    m = {x["id"]: x for x in adm.get("/api/billing").json()["all_methods"]}
+    assert list(m) == ["paypal", "apple_pay"] and m["paypal"]["payee"] == "pay@riskbyte.example"
+    assert pay(method="paypal", reference="PP-5XY12345").status_code == 400                             # PayPal is for foreign-currency orders only
+    o2 = adm.post("/api/billing/orders", json={"plan": "enterprise"}, headers={"x-vercel-ip-country": "US"}).json(); assert o2["currency"] == "USD"
+    assert adm.post(f"/api/billing/orders/{o2['id']}/payment", json={"method": "paypal", "reference": "PP-5XY12345"}).json()["method_label"] == "PayPal"
+    assert "via PayPal" in adm.get("/api/audit").json()[0]["detail"]
+
+def test_prices_and_methods_follow_the_organisations_country(adm):
+    b = adm.get("/api/billing").json(); assert b["currency"] == "PKR" and b["country"] == "PK" and b["plans"][0]["monthly"] == 15000
+    b = adm.get("/api/billing", headers={"x-vercel-ip-country": "DE"}).json()             # Vercel tells us where the admin connects from
+    assert b["currency"] == "EUR" and b["country_chosen"] is False and [p["monthly"] for p in b["plans"]] == [55, 129, 279]
+    ids = [m["id"] for m in b["methods"]]; assert "intl_wire" in ids and "card" in ids and "jazzcash" not in ids and "raast" not in ids
+    o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}, headers={"x-vercel-ip-country": "GB"}).json()
+    assert o["currency"] == "GBP" and o["amount"] == 239
+    pay = lambda **k: adm.post(f"/api/billing/orders/{o['id']}/payment", json=k)
+    assert pay(method="jazzcash", reference="JC-12345").status_code == 400                    # rupee wallets are not offered for pound orders
+    assert pay(method="intl_wire", reference="SWIFT-889912").json()["method_label"] == "International bank transfer (SWIFT)"
+    assert adm.post("/api/billing/profile", json={"country": "XX"}).status_code == 400
+    p = adm.post("/api/billing/profile", json={"country": "us"}).json(); assert p == {"country": "US", "currency": "USD"}
+    b = adm.get("/api/billing", headers={"x-vercel-ip-country": "DE"}).json(); assert b["currency"] == "USD" and b["country_chosen"] is True   # a choice beats detection
+    assert adm.post("/api/billing/orders", json={"plan": "professional", "cycle": "yearly"}).json()["amount"] == 1390
+    assert mk().post("/api/billing/profile", json={"country": "PK"}).status_code == 401
+    assert adm.post("/api/billing/profile", json={"country": "PK"}).json()["currency"] == "PKR"

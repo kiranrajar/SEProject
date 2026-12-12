@@ -142,7 +142,7 @@ create table if not exists notes(id integer primary key, alert_id int, author te
 create table if not exists iocs(id integer primary key, value text, kind text, note text, added_by text, ts real);
 create table if not exists audit(id integer primary key, ts int, actor text, action text, detail text, prev text, hash text, sig text);
 create table if not exists meta(k text primary key, v text);
-create table if not exists orders(id integer primary key, ref text unique, plan text, cycle text, amount int, currency text, status text, created_by text, created real, method text default '', txn text default '', paid real default 0);
+create table if not exists orders(id integer primary key, ref text unique, plan text, cycle text, amount int, currency text, status text, created_by text, created real, method text default '', txn text default '', paid real default 0, bank text default '');
 create index if not exists ix_ae on alert_events(alert_id);
 create index if not exists ix_ev_src on events(src_ip);
 create index if not exists ix_ev_t on events(t);
@@ -155,7 +155,7 @@ SQLITE_MIGRATIONS = [("events", "t", "real default 0"), ("events", "dport", "tex
                      ("alerts", "verdict", "text default ''"), ("alerts", "summary", "text default ''"), ("alerts", "assignee", "text default ''"),
                      ("alerts", "target_user", "text default ''"), ("alerts", "target_host", "text default ''"), ("actions", "reason", "text default ''"),
                      ("users", "created", "real default 0"), ("users", "name", "text default ''"),
-                     ("events", "owner", "text default ''"), ("alerts", "owner", "text default ''"), ("actions", "owner", "text default ''")]
+                     ("events", "owner", "text default ''"), ("alerts", "owner", "text default ''"), ("actions", "owner", "text default ''"), ("orders", "bank", "text default ''")]
 PG_SCHEMA = [
     "create table if not exists users(id bigserial primary key, email text unique, pw text, totp text default '', role text, fails int default 0, locked double precision default 0, last_code text default '', last_step text default '', recovery text default '[]', created double precision default 0, name text default '')",
     "create table if not exists sessions(id text primary key, user_id bigint, created double precision, last double precision, csrf text)",
@@ -169,6 +169,7 @@ PG_SCHEMA = [
     "create table if not exists audit(id bigserial primary key, ts bigint, actor text, action text, detail text, prev text, hash text, sig text)",
     "create table if not exists meta(k text primary key, v text)",
     "create table if not exists orders(id bigserial primary key, ref text unique, plan text, cycle text, amount int, currency text, status text, created_by text, created double precision, method text default '', txn text default '', paid double precision default 0)",
+    "alter table orders add column if not exists bank text default ''",
     "alter table users add column if not exists name text default ''",
     "alter table events add column if not exists owner text default ''",
     "alter table alerts add column if not exists owner text default ''",

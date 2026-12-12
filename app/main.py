@@ -211,23 +211,30 @@ def del_user(r, s, b):
 # ---------- subscription ----------
 @api("/billing", role="viewer", paid=False)
 def billing(r, s, b):
-    st = B.state(); out = {**st, "workspace_id": B.workspace_id(), "plans": B.plan_list(), "currency": B.CURRENCY, "payment_mode": B.mode()}
-    if s["role"] == "admin": out.update(orders=B.orders(), instructions=B.instructions())
+    pr = B.profile(where(r))
+    st = B.state(); out = {**st, "workspace_id": B.workspace_id(), "plans": B.plan_list(pr["currency"]), "currency": pr["currency"], "currency_name": B.CURRENCY_NAMES[pr["currency"]],
+                           "country": pr["country"], "country_name": B.COUNTRIES[pr["country"]], "country_chosen": pr["chosen"], "payment_mode": B.mode()}
+    if s["role"] == "admin": out.update(orders=B.orders(), instructions=B.instructions(), methods=B.method_list(pr["currency"]), all_methods=[{"id": k, **B.METHODS[k], "payee": B.payee(k)} for k in B.enabled_methods()], banks=B.BANKS,
+                                        countries=[{"code": k, "name": v, "currency": B.currency_for(k)} for k, v in sorted(B.COUNTRIES.items(), key=lambda kv: (kv[0] == "ZZ", kv[1]))])
     return out
+def where(r):
+    """Country the request comes from, as reported by Vercel's edge (empty when running locally)."""
+    return r.headers.get("x-vercel-ip-country", "")
+@api("/billing/profile", ["POST"], role="admin", paid=False)
+def billing_profile(r, s, b): return _billing_call(B.set_profile, field(b, "country", 4), s["email"])
 def _billing_call(fn, *a):
     try: return fn(*a)
     except LookupError as e: raise HTTPException(404, str(e))
     except PermissionError as e: raise HTTPException(403, str(e))
     except ValueError as e: raise HTTPException(400, str(e))
 @api("/billing/orders", ["POST"], role="admin", paid=False)
-def billing_order(r, s, b): return _billing_call(B.create_order, field(b, "plan", 20), field(b, "cycle", 10, False) or "monthly", s["email"])
+def billing_order(r, s, b): return _billing_call(B.create_order, field(b, "plan", 20), field(b, "cycle", 10, False) or "monthly", s["email"], where(r))
 @api("/billing/orders/{id:int}/payment", ["POST"], role="admin", paid=False)
 def billing_payment(r, s, b):
     method = field(b, "method", 30)
-    if method not in ("bank_transfer", "jazzcash", "easypaisa"): raise HTTPException(400, "Choose bank transfer, JazzCash or EasyPaisa")
     txn = field(b, "reference", 60)
     if not re.fullmatch(r"[A-Za-z0-9\-_/ ]{4,60}", txn): raise HTTPException(400, "Enter the transaction ID exactly as it appears on your receipt")
-    return _billing_call(B.submit_payment, pid(r), method, txn, s["email"])
+    return _billing_call(B.submit_payment, pid(r), method, txn, s["email"], field(b, "bank", 60, False))
 @api("/billing/orders/{id:int}/demo-pay", ["POST"], role="admin", paid=False)
 def billing_demo_pay(r, s, b): return _billing_call(B.demo_pay, pid(r), s["email"])
 @api("/billing/activate", ["POST"], role="admin", paid=False)

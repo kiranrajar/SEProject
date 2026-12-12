@@ -22,19 +22,92 @@ PLANS = {
     "enterprise": {"name": "Enterprise", "seats": 0, "monthly": 75000, "about": "For large organisations: unlimited users and priority support."},
 }
 CYCLES = {"monthly": (1, 1), "yearly": (12, 10)}           # cycle: (months of access, months charged) - yearly is 2 months free
-CURRENCY = "PKR"
+CURRENCY = "PKR"                                             # home currency
+# Regional price lists (monthly; yearly = 10 months). Fixed per currency, not converted at a live exchange rate.
+PRICES = {
+    "PKR": (15000, 35000, 75000), "USD": (59, 139, 299), "EUR": (55, 129, 279), "GBP": (47, 109, 239), "AED": (219, 509, 1099),
+    "SAR": (219, 519, 1119), "CAD": (79, 189, 399), "AUD": (89, 209, 449), "INR": (4900, 11500, 24900),
+}
+CURRENCY_NAMES = {"PKR": "Pakistani rupees", "USD": "US dollars", "EUR": "euros", "GBP": "British pounds", "AED": "UAE dirhams",
+                  "SAR": "Saudi riyals", "CAD": "Canadian dollars", "AUD": "Australian dollars", "INR": "Indian rupees"}
+EURO = "AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split()
+COUNTRIES = {"PK": "Pakistan", "AE": "United Arab Emirates", "SA": "Saudi Arabia", "QA": "Qatar", "OM": "Oman", "KW": "Kuwait", "BH": "Bahrain",
+             "GB": "United Kingdom", "US": "United States", "CA": "Canada", "AU": "Australia", "NZ": "New Zealand", "IN": "India", "BD": "Bangladesh",
+             "LK": "Sri Lanka", "MY": "Malaysia", "SG": "Singapore", "TR": "Turkey", "EG": "Egypt", "ZA": "South Africa", "NG": "Nigeria", "KE": "Kenya",
+             "CN": "China", "JP": "Japan", "KR": "South Korea", "CH": "Switzerland", "NO": "Norway", "SE": "Sweden", "DK": "Denmark", "PL": "Poland",
+             "AT": "Austria", "BE": "Belgium", "CY": "Cyprus", "DE": "Germany", "EE": "Estonia", "ES": "Spain", "FI": "Finland", "FR": "France",
+             "GR": "Greece", "HR": "Croatia", "IE": "Ireland", "IT": "Italy", "LT": "Lithuania", "LU": "Luxembourg", "LV": "Latvia", "MT": "Malta",
+             "NL": "Netherlands", "PT": "Portugal", "SI": "Slovenia", "SK": "Slovakia", "ZZ": "Another country"}
+def currency_for(country):
+    c = (country or "").upper()
+    if c in EURO: return "EUR"
+    return {"PK": "PKR", "US": "USD", "GB": "GBP", "AE": "AED", "SA": "SAR", "CA": "CAD", "AU": "AUD", "IN": "INR"}.get(c, "USD")
 # The vendor's public key. Only the matching private key (kept by the vendor, never in this repository) can sign licences.
 VENDOR_KEY = "COILqI+PNVn8mhKWns3pI/ZYW7kVN6sBn0ooqdc5Lno="
-DEFAULT_PAY = ("Pay the order amount by bank transfer, JazzCash or EasyPaisa to the RiskByte account given on your invoice, "
-               "and quote your order reference. Then enter the transaction ID below. You will receive a licence key once the payment is confirmed.")
+DEFAULT_PAY = ("Pay the order amount with any method below and quote your order reference. Then enter the reference from your receipt. "
+               "You will receive a licence key once the payment is confirmed.")
+
+# Payment methods. Payments are made outside RiskByte and confirmed by the vendor, who then issues a licence key.
+# group: how the dialog groups them; ref: what the customer copies from their receipt; bank: ask which bank paid.
+METHODS = {
+    # where: "pk" = Pakistani rupee orders only, "intl" = foreign-currency orders only, "all" = both
+    "bank_transfer": {"label": "Bank transfer (IBFT)", "group": "Bank", "ref": "IBFT / transaction reference", "bank": True, "where": "pk"},
+    "raast": {"label": "Raast", "group": "Bank", "ref": "Raast transaction ID (TID)", "bank": True, "where": "pk"},
+    "intl_wire": {"label": "International bank transfer (SWIFT)", "group": "Bank", "ref": "SWIFT / wire reference", "where": "intl"},
+    "easypaisa": {"label": "EasyPaisa", "group": "Mobile wallet", "ref": "EasyPaisa transaction ID", "where": "pk"},
+    "jazzcash": {"label": "JazzCash", "group": "Mobile wallet", "ref": "JazzCash TID", "where": "pk"},
+    "nayapay": {"label": "NayaPay", "group": "Mobile wallet", "ref": "NayaPay transaction ID", "where": "pk"},
+    "sadapay": {"label": "SadaPay", "group": "Mobile wallet", "ref": "SadaPay transaction ID", "where": "pk"},
+    "card": {"label": "Debit or credit card", "group": "Card and digital wallet", "ref": "Payment link receipt number", "where": "all"},
+    "google_pay": {"label": "Google Pay", "group": "Card and digital wallet", "ref": "Payment link receipt number", "where": "all"},
+    "apple_pay": {"label": "Apple Pay", "group": "Card and digital wallet", "ref": "Payment link receipt number", "where": "all"},
+    "paypal": {"label": "PayPal", "group": "International", "ref": "PayPal transaction ID", "where": "intl"},
+}
+DEFAULT_METHODS = [m for m in METHODS if m != "paypal"]          # PayPal does not accept Pakistani merchants; switch it on only with an account abroad
+BANKS = ["Allied Bank", "Askari Bank", "Bank Al Habib", "Bank Alfalah", "Bank of Khyber", "Bank of Punjab", "BankIslami", "Dubai Islamic Bank Pakistan",
+         "Faysal Bank", "First Women Bank", "Habib Bank (HBL)", "Habib Metropolitan Bank", "JS Bank", "MCB Bank", "MCB Islamic Bank", "Meezan Bank",
+         "National Bank of Pakistan", "Samba Bank", "Sindh Bank", "Soneri Bank", "Standard Chartered Pakistan", "United Bank (UBL)", "Al Baraka Bank",
+         "Easypaisa Digital Bank", "Mobilink Microfinance Bank", "Khushhali Microfinance Bank", "U Microfinance Bank", "HBL Microfinance Bank", "Zindigi (JS Bank)",
+         "Other bank"]
+DEFAULT_PAYEE = {"Bank": "Account title, bank, IBAN and SWIFT code are on your invoice.", "Mobile wallet": "The wallet number is on your invoice.",
+                 "Card and digital wallet": "Use the secure payment link on your invoice; it accepts cards, Google Pay and Apple Pay.",
+                 "International": "The PayPal address is on your invoice."}
 
 
 def mode(): return "demo" if os.environ.get("RB_PAYMENT_MODE", "").lower() == "demo" else "manual"
 def instructions(): return os.environ.get("RB_PAY_INSTRUCTIONS", DEFAULT_PAY)
+def enabled_methods():
+    want = [m.strip() for m in os.environ.get("RB_PAY_METHODS", "").split(",") if m.strip()]
+    return [m for m in (want or DEFAULT_METHODS) if m in METHODS]
+def payee(method):
+    """What to pay to, per method. RB_PAY_DETAILS is JSON keyed by method or group, e.g. {"bank_transfer": "Riskurity, Meezan Bank, IBAN PK..."}."""
+    try: cfg = json.loads(os.environ.get("RB_PAY_DETAILS", "") or "{}")
+    except ValueError: cfg = {}
+    m = METHODS[method]; return cfg.get(method) or cfg.get(m["group"]) or DEFAULT_PAYEE[m["group"]]
+def methods_for(currency):
+    return [m for m in enabled_methods() if METHODS[m]["where"] == "all" or METHODS[m]["where"] == ("pk" if currency == "PKR" else "intl")]
+def method_list(currency): return [{"id": k, **METHODS[k], "payee": payee(k)} for k in methods_for(currency)]
 def public_key():
     raw = os.environ.get("RB_LICENSE_PUBLIC_KEY", VENDOR_KEY).strip()
     return Ed25519PublicKey.from_public_bytes(base64.b64decode(raw))
-def price(plan, cycle): return PLANS[plan]["monthly"] * CYCLES[cycle][1]
+def price(plan, cycle, currency=CURRENCY): return PRICES[currency][list(PLANS).index(plan)] * CYCLES[cycle][1]
+
+
+def profile(detected_country=""):
+    """The organisation's country and billing currency. Until the admin chooses, it follows where they connect from (default Pakistan)."""
+    p = _meta("billing_profile")
+    if p: return {**json.loads(p), "chosen": True}
+    c = (detected_country or "").upper(); c = c if c in COUNTRIES else ("ZZ" if c else "PK")
+    return {"country": c, "currency": currency_for(c), "chosen": False}
+
+
+def set_profile(country, who):
+    country = (country or "").upper()
+    if country not in COUNTRIES: raise ValueError("Choose your organisation's country from the list")
+    p = {"country": country, "currency": currency_for(country)}
+    with db.tx() as t: _set_meta(t, "billing_profile", json.dumps(p))
+    audit(who, "billing_country_set", f"{COUNTRIES[country]} -> {p['currency']}")
+    return p
 def seats_label(n): return "Unlimited users" if not n else f"Up to {n} users"
 
 
@@ -100,33 +173,39 @@ def _activate(t, plan, seats, expires, ref, by, how):
 
 
 # ---------- orders ----------
-def create_order(plan, cycle, who):
+def create_order(plan, cycle, who, detected_country=""):
     if plan not in PLANS: raise ValueError("Choose Starter, Professional or Enterprise")
     if cycle not in CYCLES: raise ValueError("Choose monthly or yearly billing")
     users = q("select count(*) n from users", one=True)["n"]
     if PLANS[plan]["seats"] and users > PLANS[plan]["seats"]:
         raise ValueError(f"This workspace already has {users} users, but the {PLANS[plan]['name']} plan allows {PLANS[plan]['seats']}. Choose a larger plan or remove some users first.")
+    cur = profile(detected_country)["currency"]; amount = price(plan, cycle, cur)
     ref = "RB-" + secrets.token_hex(3).upper()
     oid = x("insert into orders(ref,plan,cycle,amount,currency,status,created_by,created,method,txn,paid) values(?,?,?,?,?,?,?,?,?,?,?)",
-            (ref, plan, cycle, price(plan, cycle), CURRENCY, "awaiting_payment", who, time.time(), "", "", 0))
-    audit(who, "order_created", f"{ref} {plan} {cycle} {CURRENCY} {price(plan, cycle)}")
+            (ref, plan, cycle, amount, cur, "awaiting_payment", who, time.time(), "", "", 0))
+    audit(who, "order_created", f"{ref} {plan} {cycle} {cur} {amount}")
     return order(oid)
 
 
 def order(oid):
     o = q("select * from orders where id=?", (oid,), one=True)
     if not o: raise LookupError("Order not found")
-    d = dict(o); d["plan_name"] = PLANS.get(d["plan"], {}).get("name", d["plan"]); return d
+    d = dict(o); d["plan_name"] = PLANS.get(d["plan"], {}).get("name", d["plan"])
+    d["method_label"] = METHODS.get(d["method"], {}).get("label", "Demo payment" if d["method"] == "demo" else d["method"]); return d
 
 
 def orders(): return [order(o["id"]) for o in q("select id from orders order by id desc limit 50")]
 
 
-def submit_payment(oid, method, txn, who):
+def submit_payment(oid, method, txn, who, bank=""):
     o = order(oid)
     if o["status"] == "paid": raise ValueError("This order is already paid")
-    x("update orders set status='pending_verification', method=?, txn=? where id=?", (method, txn, oid))
-    audit(who, "payment_submitted", f"{o['ref']} via {method} txn={txn}")
+    if method not in methods_for(o["currency"]): raise ValueError(f"That payment method is not available for orders in {CURRENCY_NAMES.get(o['currency'], o['currency'])}")
+    if METHODS[method].get("bank"):
+        if bank not in BANKS: raise ValueError("Choose the bank you paid from")
+    else: bank = ""
+    x("update orders set status='pending_verification', method=?, txn=?, bank=? where id=?", (method, txn, bank, oid))
+    audit(who, "payment_submitted", f"{o['ref']} via {METHODS[method]['label']}{' (' + bank + ')' if bank else ''} txn={txn}")
     return order(oid)
 
 
@@ -180,5 +259,6 @@ def activate_licence(key, who):
     return state()
 
 
-def plan_list():
-    return [{"id": k, **v, "seats_label": seats_label(v["seats"]), "yearly": price(k, "yearly")} for k, v in PLANS.items()]
+def plan_list(currency=CURRENCY):
+    return [{"id": k, **v, "monthly": price(k, "monthly", currency), "yearly": price(k, "yearly", currency), "currency": currency, "seats_label": seats_label(v["seats"])}
+            for k, v in PLANS.items()]

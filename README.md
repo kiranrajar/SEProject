@@ -55,7 +55,11 @@ How an organisation buys access:
 
 1. The administrator signs up, opens **Subscription**, picks a plan and billing period. RiskByte creates an order with a
    reference (for example `RB-9F21C0`) and shows the payment instructions and the workspace ID.
-2. They pay by bank transfer, JazzCash or EasyPaisa and enter the transaction ID. The order shows "Payment being checked".
+2. They pay and enter the reference from their receipt. The order shows "Payment being checked". Payment methods:
+   - Pakistani rupee orders: bank transfer (IBFT) or Raast from any Pakistani bank (they pick which), EasyPaisa, JazzCash,
+     NayaPay, SadaPay, and card / Google Pay / Apple Pay through a payment link.
+   - Other currencies: international bank transfer (SWIFT), card / Google Pay / Apple Pay, and PayPal if you switch it on
+     (PayPal does not accept merchants in Pakistan, so it is off by default).
 3. The vendor confirms the payment and issues a licence key for that workspace and order:
 
         python tools/license.py issue --key vendor-private-key.pem --workspace WS-1A2B3C4D --ref RB-9F21C0 --plan professional --months 12
@@ -68,7 +72,23 @@ Create your own vendor key pair with `python tools/license.py keygen` and keep t
 When a subscription ends, every page except Subscription is paused and the data is kept; renewing brings it back.
 Plans limit the number of user accounts.
 
-Settings: `RB_PAYMENT_MODE=demo` adds a "Pay now (demo)" button that activates an order instantly (for demonstrations
+Prices follow the organisation's country. Until the administrator picks a country on the Subscription page, RiskByte uses
+the country Vercel reports for their connection (`x-vercel-ip-country`), or Pakistan when running locally.
+
+| Currency | Starter | Professional | Enterprise (per month; yearly = 10 months) |
+|---|---|---|---|
+| PKR (Pakistan) | 15,000 | 35,000 | 75,000 |
+| USD (US and any country not listed) | 59 | 139 | 299 |
+| EUR (euro area) | 55 | 129 | 279 |
+| GBP (UK) | 47 | 109 | 239 |
+| AED (UAE) / SAR (Saudi Arabia) | 219 / 219 | 509 / 519 | 1,099 / 1,119 |
+| CAD / AUD / INR | 79 / 89 / 4,900 | 189 / 209 / 11,500 | 399 / 449 / 24,900 |
+
+These are fixed regional prices, not live exchange rates; change them in `PRICES` in `app/billing.py`.
+
+Settings: `RB_PAY_METHODS=bank_transfer,raast,easypaisa,...` chooses which methods are offered; `RB_PAY_DETAILS` is JSON with
+what to pay to, by method or group (for example `{"raast": "Riskurity, Meezan Bank, IBAN PK..", "paypal": "pay@example.com"}`);
+`RB_PAYMENT_MODE=demo` adds a "Pay now (demo)" button that activates an order instantly (for demonstrations
 only); `RB_TRIAL_DAYS=30` gives new workspaces a free trial; `RB_PAY_INSTRUCTIONS` replaces the payment instructions text.
 
 ## What the agent does

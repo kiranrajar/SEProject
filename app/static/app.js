@@ -660,9 +660,8 @@ function confirmBox(title, text, yes) {
 }
 
 // ---------- subscription ----------
-const money = (n, c = 'PKR') => `${c} ${Number(n).toLocaleString('en-US')}`;
+const money = (n, c = 'PKR') => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: c, currencyDisplay: c === 'PKR' || c === 'INR' ? 'code' : 'symbol', maximumFractionDigits: 0 }).format(n).replace(/^([A-Z]{3})\s?/, '$1 '); } catch { return `${c} ${Number(n).toLocaleString('en-US')}`; } };
 const ORDER_ST = { awaiting_payment: ['Awaiting payment', 'tag'], pending_verification: ['Payment being checked', 'tag agent'], paid: ['Paid', 'tag ok'] };
-const METHODS = { bank_transfer: 'Bank transfer', jazzcash: 'JazzCash', easypaisa: 'EasyPaisa' };
 let billCycle = 'monthly';
 async function pBilling(el) {
   const b = await api('/billing'); const admin = can('admin');
@@ -681,12 +680,18 @@ async function pBilling(el) {
       h('div', {}, h('b', { class: 'mono' }, b.workspace_id, ' ', copyWs), h('span', {}, 'Workspace ID (on your licence)'))));
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Billing period' },
     ['monthly', 'yearly'].map(c => h('button', { type: 'button', class: billCycle === c ? 'on' : '', onclick: () => { billCycle = c; render(); } }, c === 'monthly' ? 'Monthly' : 'Yearly, 2 months free')));
-  const plans = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Plans'), h('span', { class: 'sub' }, 'prices in Pakistani rupees'), h('span', { class: 'end' }, seg)),
+  const countrySel = admin ? h('select', { 'aria-label': 'Organisation country', css: { margin: 0, width: 'auto' }, onchange: async e => {
+      try { const p = await api('/billing/profile', { method: 'POST', body: { country: e.target.value } }); toast(`Prices now in ${p.currency}.`); render(); } catch (x) { toast(x.message, true); } } },
+    b.countries.map(c => h('option', { value: c.code, selected: c.code === b.country || null }, `${c.name} (${c.currency})`))) : null;
+  const countryRow = admin ? h('div', { class: 'country-row' }, icon('watchlist', 16), h('span', {}, 'Organisation country'), countrySel,
+    h('span', { class: 'mut small' }, b.country_chosen ? 'Prices and payment methods follow this country.' : 'Detected from where you are connecting. Change it if your organisation is elsewhere.')) : null;
+  const plans = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Plans'), h('span', { class: 'sub' }, `prices in ${b.currency_name}`), h('span', { class: 'end' }, seg)),
+    admin ? countryRow : null,
     h('div', { class: 'plans' }, b.plans.map(p => {
       const cur = b.active && b.plan === p.id;
       return h('div', { class: 'plan' + (cur ? ' cur' : '') + (p.id === 'professional' ? ' pop' : '') },
         h('div', { class: 'plan-h' }, h('b', {}, p.name), cur ? h('span', { class: 'tag ok' }, 'Current plan') : p.id === 'professional' ? h('span', { class: 'tag agent' }, 'Most teams') : null),
-        h('div', { class: 'price' }, h('b', {}, money(billCycle === 'yearly' ? p.yearly : p.monthly)), h('span', {}, billCycle === 'yearly' ? ' / year' : ' / month')),
+        h('div', { class: 'price' }, h('b', {}, money(billCycle === 'yearly' ? p.yearly : p.monthly, p.currency)), h('span', {}, billCycle === 'yearly' ? ' / year' : ' / month')),
         h('p', { class: 'mut small' }, p.about),
         h('ul', { class: 'feat' }, [p.seats_label, 'All detection rules and the SOC agent', 'Password-confirmed responses', 'Signed audit trail and export', p.id === 'enterprise' ? 'Priority support and onboarding' : 'Email support'].map(t => h('li', {}, icon('check', 14), t))),
         admin ? btn(cur ? 'Renew ' + p.name : 'Choose ' + p.name, { class: 'btn ' + (p.id === 'professional' ? 'pri' : ''), onclick: () => order(p) }) : null);
@@ -707,7 +712,7 @@ async function pBilling(el) {
   const orders = admin && b.orders.length ? h('section', { class: 'card flat' }, h('div', { class: 'filters' }, h('h2', {}, 'Orders')),
     h('div', { class: 'scroll' }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, ['Reference', 'Plan', 'Amount', 'Status', 'Created', ''].map(t => h('th', {}, t)))),
       h('tbody', {}, b.orders.map(o => h('tr', {}, h('td', { class: 'mono' }, o.ref), h('td', {}, `${o.plan_name}, ${o.cycle}`), h('td', {}, money(o.amount, o.currency)),
-        h('td', {}, h('span', { class: (ORDER_ST[o.status] || ['', 'tag'])[1] }, (ORDER_ST[o.status] || [o.status])[0]), o.txn && o.method !== 'demo' ? h('div', { class: 'mut small' }, `${METHODS[o.method] || o.method}: ${o.txn}`) : null),
+        h('td', {}, h('span', { class: (ORDER_ST[o.status] || ['', 'tag'])[1] }, (ORDER_ST[o.status] || [o.status])[0]), o.txn && o.method !== 'demo' ? h('div', { class: 'mut small' }, `${o.method_label}${o.bank ? ' (' + o.bank + ')' : ''}: ${o.txn}`) : null),
         h('td', { class: 'mut' }, when(o.created)), h('td', {}, o.status === 'paid' ? null : btn(o.status === 'awaiting_payment' ? 'Pay' : 'Details', { class: 'btn sm ghost', onclick: () => payModal(o, b) }))))))))
     : null;
   el.append(h('div', { class: 'stack' }, head, status, plans,
@@ -715,22 +720,38 @@ async function pBilling(el) {
 }
 function payModal(o, b) {
   const err = h('div'); let close;
+  const mine = b.all_methods.filter(m => m.where === 'all' || m.where === (o.currency === 'PKR' ? 'pk' : 'intl'));
+  b = { ...b, methods: mine }; let pick = (mine.find(m => m.id === o.method) || mine[0]).id;
+  const groups = [...new Set(b.methods.map(m => m.group))];
+  const detail = h('div', { class: 'paydetail' });
+  const tiles = h('div', { class: 'paygroups', role: 'radiogroup', 'aria-label': 'Payment method' }, groups.map(g => h('div', { class: 'paygroup' }, h('span', { class: 'mut small' }, g),
+    h('div', { class: 'paytiles' }, b.methods.filter(m => m.group === g).map(m => h('button', { type: 'button', class: 'paytile', role: 'radio', 'data-m': m.id, onclick: () => { pick = m.id; show(); } }, m.label))))));
   const f = h('form', { onsubmit: async e => {
     e.preventDefault(); err.replaceChildren(); const bt = f.querySelector('button[type=submit]'); bt.disabled = true;
-    try { await api(`/billing/orders/${o.id}/payment`, { method: 'POST', body: { method: f.m.value, reference: f.t.value } }); close(); toast(`Payment details sent for ${o.ref}. Your licence key will follow once it is confirmed.`); render(); }
+    try { await api(`/billing/orders/${o.id}/payment`, { method: 'POST', body: { method: pick, reference: f.t.value, bank: f.bk ? f.bk.value : '' } }); close(); toast(`Payment details sent for ${o.ref}. Your licence key will follow once it is confirmed.`); render(); }
     catch (x) { err.append(errBox(x.message)); bt.disabled = false; }
-  } },
+  } });
+  function show() {
+    const m = b.methods.find(x => x.id === pick);
+    tiles.querySelectorAll('.paytile').forEach(t => { const on = t.dataset.m === pick; t.classList.toggle('on', on); t.setAttribute('aria-checked', String(on)); });
+    detail.replaceChildren(...[
+      h('div', { class: 'payee' }, icon('billing', 16), h('span', {}, h('b', {}, `Pay ${money(o.amount, o.currency)} with ${m.label}. `), m.payee, ` Quote ${o.ref}.`)),
+      m.bank ? [h('label', { class: 'f' }, 'Bank you paid from'), h('select', { name: 'bk', required: true }, h('option', { value: '' }, 'Choose your bank'), b.banks.map(x => h('option', { value: x, selected: x === o.bank || null }, x)))] : null,
+      h('label', { class: 'f' }, m.ref), h('input', { name: 't', required: true, maxlength: 60, autocomplete: 'off', value: o.txn && o.method === pick ? o.txn : null, placeholder: 'As shown on your receipt' })].flat().filter(Boolean));
+  }
+  f.append(
     h('div', { class: 'kv', css: { marginBottom: '14px' } },
       h('div', {}, h('b', { class: 'mono' }, o.ref), h('span', {}, 'Order reference')),
       h('div', {}, h('b', {}, money(o.amount, o.currency)), h('span', {}, `${o.plan_name}, ${o.cycle}`)),
       h('div', {}, h('b', { class: 'mono' }, b.workspace_id), h('span', {}, 'Workspace ID'))),
     h('p', { class: 'tx2 small', css: { marginBottom: '12px' } }, b.instructions),
-    h('label', { class: 'f' }, 'Paid with'), h('select', { name: 'm' }, Object.entries(METHODS).map(([k, v]) => h('option', { value: k }, v))),
-    h('label', { class: 'f' }, 'Transaction ID'), h('input', { name: 't', required: true, maxlength: 60, autocomplete: 'off', value: o.txn && o.method !== 'demo' ? o.txn : null, placeholder: 'As shown on your receipt' }),
-    err, h('div', { class: 'row' }, btn('Close', { class: 'btn ghost', onclick: () => close() }),
+    tiles, detail, err,
+    h('div', { class: 'row' }, btn('Close', { class: 'btn ghost', onclick: () => close() }),
       b.payment_mode === 'demo' ? btn('Pay now (demo)', { class: 'btn', onclick: async () => { try { const st = await api(`/billing/orders/${o.id}/demo-pay`, { method: 'POST' }); close(); me.sub = { ...st }; toast(`${st.plan_name} plan activated (demo payment).`); location.hash = '#/overview'; render(); } catch (x) { err.replaceChildren(errBox(x.message)); } } }) : null,
       btn('Send payment details', { type: 'submit', class: 'btn pri' })));
+  show();
   close = modal(`Pay for ${o.plan_name}`, f);
+  const box = document.querySelector('.modal'); if (box) box.classList.add('wide');
 }
 
 boot();
