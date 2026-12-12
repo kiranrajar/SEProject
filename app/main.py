@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
-from . import core as C, agent as A, db, billing as B
+from . import core as C, agent as A, db, billing as B, samples
 from .core import q, x, audit
 
 C.init()
@@ -213,7 +213,7 @@ def del_user(r, s, b):
 def billing(r, s, b):
     pr = B.profile(where(r))
     st = B.state(); out = {**st, "workspace_id": B.workspace_id(), "plans": B.plan_list(pr["currency"]), "currency": pr["currency"], "currency_name": B.CURRENCY_NAMES[pr["currency"]],
-                           "country": pr["country"], "country_name": B.COUNTRIES[pr["country"]], "country_chosen": pr["chosen"], "payment_mode": B.mode(), "online": B.paddle_on()}
+                           "country": pr["country"], "country_name": B.COUNTRIES[pr["country"]], "country_chosen": pr["chosen"], "payment_mode": B.mode(), "online": B.paddle_on(), "free_limits": B.FREE_LIMITS}
     if s["role"] == "admin": out.update(orders=B.orders(), instructions=B.instructions(), methods=B.method_list(pr["currency"]), all_methods=[{"id": k, **B.METHODS[k], "payee": B.payee(k)} for k in B.enabled_methods()], banks=B.BANKS,
                                         countries=[{"code": k, "name": v, "currency": B.currency_for(k)} for k, v in sorted(B.COUNTRIES.items(), key=lambda kv: (kv[0] == "ZZ", kv[1]))])
     return out
@@ -284,9 +284,25 @@ async def upload(r, s, b):
         if dry:
             info["preview"] = [{k: v for k, v in e.items() if k not in ("meta", "raw")} for e in evs[:12]]; return info
         if not evs: raise HTTPException(400, "No events could be parsed from this file, so nothing was stored")
+        try: B.check_quota(len(evs))
+        except PermissionError as e: raise HTTPException(402, str(e))
         fid, digest, new, touched, prop = store(name, data, s["email"], evs, bad, fmts)
         info.update(file_id=fid, sha256=digest, alerts_created=new, alerts_touched=touched, actions_proposed=prop); return info
     return await run_in_threadpool(work)
+
+@api("/sample-incident", ["POST"], role="analyst")
+def sample_incident(r, s, b):
+    """Load the synthetic sample incident into this person's own workspace, so they can try RiskByte without their own logs.
+    It does not count towards the Free plan's monthly limits, and can be loaded once per person."""
+    if q("select 1 from files where uploader=? and name like 'sample-%' limit 1", (s["email"],), one=True):
+        raise HTTPException(400, "The sample incident is already in your workspace")
+    out = {"files": 0, "events": 0, "alerts": 0}
+    for name, text in samples.build():
+        fmt, evs, bad = C.parse(name, text)
+        _, _, new, _, _ = store(name, text.encode(), s["email"], evs, [(l, w) for l, w in bad], {fmt})
+        out["files"] += 1; out["events"] += len(evs); out["alerts"] += new
+    audit(s["email"], "sample_incident_loaded", f"{out['files']} files, {out['events']} events")
+    return out
 
 @api("/files", role="viewer")
 def files(r, s, b):

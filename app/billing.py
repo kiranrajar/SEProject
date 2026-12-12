@@ -17,10 +17,13 @@ from .core import audit
 
 DAY = 86400
 PLANS = {
+    "free": {"name": "Free", "seats": 2, "monthly": 0, "about": "Try every feature on your own logs: 2 users, 5 uploads and 2,000 events a month."},
     "starter": {"name": "Starter", "seats": 5, "monthly": 15000, "about": "For a small team starting its first SOC: up to 5 users."},
     "professional": {"name": "Professional", "seats": 20, "monthly": 35000, "about": "For growing security teams: up to 20 users."},
     "enterprise": {"name": "Enterprise", "seats": 0, "monthly": 75000, "about": "For large organisations: unlimited users and priority support."},
 }
+PAID = ["starter", "professional", "enterprise"]
+FREE_LIMITS = {"uploads": 5, "events": 2000}                 # per calendar month (UTC); sample incidents do not count
 CYCLES = {"monthly": (1, 1), "yearly": (12, 10)}           # cycle: (months of access, months charged) - yearly is 2 months free
 CURRENCY = "PKR"                                             # home currency
 # Regional price lists (monthly; yearly = 10 months). Fixed per currency, not converted at a live exchange rate.
@@ -90,7 +93,8 @@ def method_list(currency): return [{"id": k, **METHODS[k], "payee": payee(k)} fo
 def public_key():
     raw = os.environ.get("RB_LICENSE_PUBLIC_KEY", VENDOR_KEY).strip()
     return Ed25519PublicKey.from_public_bytes(base64.b64decode(raw))
-def price(plan, cycle, currency=CURRENCY): return PRICES[currency][list(PLANS).index(plan)] * CYCLES[cycle][1]
+def price(plan, cycle, currency=CURRENCY): return 0 if plan == "free" else PRICES[currency][PAID.index(plan)] * CYCLES[cycle][1]
+def free_on(): return os.environ.get("RB_FREE_TIER", "on").lower() != "off"
 
 
 def profile(detected_country=""):
@@ -141,29 +145,62 @@ def current():
     return json.loads(s) if s else None
 
 
+FREE = {"plan": "free", "seats": PLANS["free"]["seats"], "expires": None, "ref": "FREE"}
+def effective():
+    """The plan in force now: a paid plan or trial until it ends, otherwise the Free tier (unless RB_FREE_TIER=off)."""
+    s = current()
+    if s and s["expires"] > time.time(): return s
+    return dict(FREE) if free_on() else None
+
+
+def month_start():
+    import calendar
+    t = time.gmtime(); return calendar.timegm((t.tm_year, t.tm_mon, 1, 0, 0, 0))
+
+
+def usage():
+    r = q("select count(*) n, coalesce(sum(parsed),0) e from files where ts>=? and name not like 'sample-%'", (month_start(),), one=True)
+    return {"uploads": r["n"], "events": int(r["e"])}
+
+
+def check_quota(new_events):
+    """Free tier limits, per workspace and calendar month. Paid plans and trials have none."""
+    e = effective()
+    if not e or e["plan"] != "free": return
+    u = usage()
+    if u["uploads"] >= FREE_LIMITS["uploads"]:
+        raise PermissionError(f"The Free plan includes {FREE_LIMITS['uploads']} uploads a month and this workspace has used them. Upgrade on the Subscription page to keep going.")
+    if u["events"] + new_events > FREE_LIMITS["events"]:
+        raise PermissionError(f"This file has {new_events:,} events, which would take the workspace past the Free plan's {FREE_LIMITS['events']:,} events a month "
+                              f"({u['events']:,} used). Upgrade on the Subscription page, or upload a smaller file.")
+
+
 def state():
-    s, now = current(), time.time()
+    s, e, now = current(), effective(), time.time()
     used = q("select count(*) n from users", one=True)["n"]
-    if not s: return {"active": False, "status": "none", "plan": None, "plan_name": "No plan", "seats": None, "used_seats": used, "expires": None, "days_left": 0}
-    active = s["expires"] > now
-    status = ("trial" if s["plan"] == "trial" else "active") if active else "expired"
-    return {"active": active, "status": status, "plan": s["plan"], "plan_name": "Free trial" if s["plan"] == "trial" else PLANS.get(s["plan"], {}).get("name", s["plan"]),
-            "seats": s["seats"], "used_seats": used, "expires": s["expires"], "days_left": max(0, int((s["expires"] - now) // DAY)), "ref": s.get("ref", "")}
+    if not e: return {"active": False, "status": "expired" if s else "none", "plan": None, "plan_name": "No plan", "seats": None, "used_seats": used, "expires": None, "days_left": 0}
+    if e["plan"] == "free":
+        return {"active": True, "status": "free", "plan": "free", "plan_name": "Free", "seats": e["seats"], "used_seats": used, "expires": None, "days_left": None,
+                "lapsed": bool(s and s["plan"] != "trial"), "lapsed_plan": PLANS.get(s["plan"], {}).get("name", "") if s else "",
+                "usage": usage(), "limits": FREE_LIMITS, "ref": "FREE"}
+    return {"active": True, "status": "trial" if e["plan"] == "trial" else "active", "plan": e["plan"],
+            "plan_name": "Free trial" if e["plan"] == "trial" else PLANS.get(e["plan"], {}).get("name", e["plan"]),
+            "seats": e["seats"], "used_seats": used, "expires": e["expires"], "days_left": max(0, int((e["expires"] - now) // DAY)), "ref": e.get("ref", "")}
 
 
-def is_active():
-    s = current(); return bool(s) and s["expires"] > time.time()
+def is_active(): return effective() is not None
 
 
 def seat_check(t, adding=1):
-    """Refuse a new account when the plan's user limit is reached. Before any plan exists, people may still sign up."""
-    s = t.q("select v from meta where k='subscription'", one=True)
-    if not s: return
-    s = json.loads(s["v"])
-    if s["seats"] and s["expires"] > time.time():
+    """Refuse a new account when the plan's user limit is reached (the Free tier allows 2 users)."""
+    row = t.q("select v from meta where k='subscription'", one=True); s = json.loads(row["v"]) if row else None
+    if not (s and s["expires"] > time.time()):
+        if not free_on(): return
+        s = dict(FREE)
+    if s["seats"]:
         n = t.q("select count(*) n from users", one=True)["n"]
         if n + adding > s["seats"]:
-            raise PermissionError(f"Your organisation's {PLANS.get(s['plan'], {}).get('name', '')} plan allows {s['seats']} users, and all are in use. "
+            raise PermissionError(f"Your organisation's {PLANS.get(s['plan'], {}).get('name', 'current')} plan allows {s['seats']} users, and all are in use. "
                                   "An administrator can upgrade the plan on the Subscription page.")
 
 
@@ -174,6 +211,7 @@ def _activate(t, plan, seats, expires, ref, by, how):
 
 # ---------- orders ----------
 def create_order(plan, cycle, who, detected_country=""):
+    if plan == "free": raise ValueError("The Free plan needs no order: every workspace has it until it chooses a paid plan")
     if plan not in PLANS: raise ValueError("Choose Starter, Professional or Enterprise")
     if cycle not in CYCLES: raise ValueError("Choose monthly or yearly billing")
     users = q("select count(*) n from users", one=True)["n"]
@@ -240,7 +278,7 @@ def read_licence(key):
         raise ValueError("This licence key is not valid. Check that it was copied completely.")
     for k in ("ws", "ref", "plan", "seats", "exp"):
         if k not in lic: raise ValueError("This licence key is incomplete")
-    if lic["plan"] not in PLANS: raise ValueError("This licence key is for an unknown plan")
+    if lic["plan"] not in PAID: raise ValueError("This licence key is for an unknown plan")
     if lic["ws"] != workspace_id(): raise ValueError(f"This licence key was issued for workspace {lic['ws']}, not this one ({workspace_id()})")
     if lic["exp"] <= time.time(): raise ValueError("This licence key has expired")
     return lic
@@ -260,6 +298,7 @@ def activate_licence(key, who):
 
 
 def plan_list(currency=CURRENCY):
+    """All plans, Free first, with prices in the given currency."""
     return [{"id": k, **v, "monthly": price(k, "monthly", currency), "yearly": price(k, "yearly", currency), "currency": currency, "seats_label": seats_label(v["seats"])}
             for k, v in PLANS.items()]
 

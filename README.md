@@ -9,7 +9,7 @@ CPU-only. No cloud APIs, no external fonts or CDNs.
     docker compose up -d --build        # then open http://localhost:8000
 
 First visit shows sign-up: the first account becomes the organisation's administrator. Others sign up as analysts who see only their own data.
-The workspace stays locked until the administrator activates a subscription (see **Subscriptions** below).
+New workspaces start on the Free plan; paid plans lift its limits (see **Subscriptions** below).
 
 Optional local LLM (small model, CPU) for free-form questions and second-opinion summaries:
 
@@ -43,10 +43,15 @@ Vercel limits uploads to about 4.5 MB per request and has no local LLM, so the o
 
 ## Subscriptions
 
-One deployment is one organisation's workspace, and it can only be used while it has an active subscription.
+One deployment is one organisation's workspace. Every workspace starts on the **Free** plan, so a company can try RiskByte
+straight away, and moves back to Free (keeping its data) if a paid plan ends. Free includes every feature with monthly
+limits: 2 users, 5 uploads and 2,000 events per calendar month. Upload previews and the built-in **sample incident** (a
+made-up attack anyone can load from the welcome screen) do not count. `RB_FREE_TIER=off` removes the Free plan, so a
+workspace is locked until it buys one.
 
 | Plan | Users | Monthly | Yearly (2 months free) |
 |---|---|---|---|
+| Free | up to 2 | free (5 uploads, 2,000 events a month) | free |
 | Starter | up to 5 | PKR 15,000 | PKR 150,000 |
 | Professional | up to 20 | PKR 35,000 | PKR 350,000 |
 | Enterprise | unlimited | PKR 75,000 | PKR 750,000 |

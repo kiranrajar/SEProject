@@ -261,7 +261,7 @@ function render() {
 }
 function subNote() {
   const u = me.sub;
-  if (!u || !u.active || u.days_left > 7) return null;
+  if (!u || !u.active || u.days_left == null || u.days_left > 7) return null;
   return h('div', { class: 'subnote' }, icon('billing', 16), h('span', {}, `${u.status === 'trial' ? 'Your free trial' : 'Your ' + u.plan_name + ' plan'} ends in ${plural(u.days_left, 'day')}. `),
     can('admin') ? h('a', { href: '#/billing' }, 'Renew now') : h('span', {}, 'Ask your administrator to renew it.'));
 }
@@ -356,7 +356,10 @@ function welcome() {
         step('1', 'Upload a log file', 'Server, firewall, IDS or web logs: syslog, JSON, CSV, Suricata, Zeek, Windows events, nginx or Apache.'),
         step('2', 'Review what was found', 'Each alert gets a risk score, an explanation with evidence and recommended steps.'),
         step('3', 'Decide and record', 'Approve or reject proposed actions. Every decision is signed into the audit trail.')),
-      can('analyst') ? h('div', { class: 'row', css: { marginTop: '22px' } }, h('a', { class: 'btn pri', href: '#/ingest' }, icon('ingest', 16), 'Upload your first log file'))
+      can('analyst') ? h('div', { class: 'row', css: { marginTop: '22px' } }, h('a', { class: 'btn pri', href: '#/ingest' }, icon('ingest', 16), 'Upload your first log file'),
+        btn('Load a sample incident', { class: 'btn', title: 'A made-up attack on a small company, so you can see RiskByte at work. Does not count towards your plan limits.',
+          onclick: async e => { const b = e.currentTarget; busy(b, true, 'Loading sample…'); try { const r = await api('/sample-incident', { method: 'POST' }); toast(`Sample incident loaded: ${plural(r.alerts, 'alert')} from ${plural(r.files, 'file')}.`); render(); } catch (x) { toast(x.message, true); busy(b, false); } } }, 'agent'),
+        h('span', { class: 'mut small' }, 'No logs to hand? Try a made-up attack first.'))
         : h('div', { class: 'notice', css: { marginTop: '22px' } }, icon('team', 16), 'You have view-only access. Alerts appear here once an analyst uploads logs. An administrator can change your role on the Team page.')));
 }
 function alertItem(a, sel, onclick) {
@@ -666,7 +669,11 @@ let billCycle = 'monthly';
 async function pBilling(el) {
   const b = await api('/billing'); const admin = can('admin');
   me.sub = { active: b.active, status: b.status, plan_name: b.plan_name, days_left: b.days_left, expires: b.expires };
-  const head = b.active
+  const head = b.status === 'free'
+    ? h('div', { class: b.lapsed ? 'banner lock' : 'notice' }, icon(b.lapsed ? 'billing' : 'check', 16), h('span', {}, b.lapsed
+      ? `Your ${b.lapsed_plan} plan has ended, so this workspace is on the Free plan now. Your data is kept; renew to lift the limits.`
+      : `You're on the Free plan: every feature, ${b.seats} users, ${b.limits.uploads} uploads and ${b.limits.events.toLocaleString('en-US')} events a month. Upgrade any time for more.`))
+    : b.active
     ? h('div', { class: 'notice' }, icon('check', 16), h('span', {}, `${b.status === 'trial' ? 'Free trial' : b.plan_name + ' plan'} is active until ${new Date(b.expires * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}.`))
     : h('div', { class: 'banner lock' }, icon('billing', 18), h('span', {}, b.status === 'expired'
       ? (admin ? 'Your subscription has ended, so RiskByte is paused. Choose a plan and activate it to carry on; your data is kept.' : 'Your organisation\'s subscription has ended. Ask your administrator to renew it; your data is kept.')
@@ -676,7 +683,9 @@ async function pBilling(el) {
     h('div', { class: 'kv' },
       h('div', {}, h('b', {}, b.plan_name), h('span', {}, 'Plan')),
       h('div', {}, h('b', {}, b.seats ? `${b.used_seats} / ${b.seats}` : `${b.used_seats}`), h('span', {}, b.seats ? 'Users in use' : b.plan ? 'Users (no limit)' : 'Users')),
-      h('div', {}, h('b', {}, b.expires ? new Date(b.expires * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '–'), h('span', {}, b.active ? 'Renews or ends' : b.expires ? 'Ended' : 'Not started')),
+      b.status === 'free'
+        ? [h('div', {}, h('b', {}, `${b.usage.uploads} / ${b.limits.uploads}`), h('span', {}, 'Uploads this month')), h('div', {}, h('b', {}, `${b.usage.events.toLocaleString('en-US')} / ${b.limits.events.toLocaleString('en-US')}`), h('span', {}, 'Events this month'))]
+        : h('div', {}, h('b', {}, b.expires ? new Date(b.expires * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '–'), h('span', {}, b.active ? 'Renews or ends' : b.expires ? 'Ended' : 'Not started')),
       h('div', {}, h('b', { class: 'mono' }, b.workspace_id, ' ', copyWs), h('span', {}, 'Workspace ID (on your licence)'))));
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Billing period' },
     ['monthly', 'yearly'].map(c => h('button', { type: 'button', class: billCycle === c ? 'on' : '', onclick: () => { billCycle = c; render(); } }, c === 'monthly' ? 'Monthly' : 'Yearly, 2 months free')));
@@ -691,10 +700,11 @@ async function pBilling(el) {
       const cur = b.active && b.plan === p.id;
       return h('div', { class: 'plan' + (cur ? ' cur' : '') + (p.id === 'professional' ? ' pop' : '') },
         h('div', { class: 'plan-h' }, h('b', {}, p.name), cur ? h('span', { class: 'tag ok' }, 'Current plan') : p.id === 'professional' ? h('span', { class: 'tag agent' }, 'Most teams') : null),
-        h('div', { class: 'price' }, h('b', {}, money(billCycle === 'yearly' ? p.yearly : p.monthly, p.currency)), h('span', {}, billCycle === 'yearly' ? ' / year' : ' / month')),
+        p.id === 'free' ? h('div', { class: 'price' }, h('b', {}, 'Free'), h('span', {}, ' forever')) : h('div', { class: 'price' }, h('b', {}, money(billCycle === 'yearly' ? p.yearly : p.monthly, p.currency)), h('span', {}, billCycle === 'yearly' ? ' / year' : ' / month')),
         h('p', { class: 'mut small' }, p.about),
-        h('ul', { class: 'feat' }, [p.seats_label, 'All detection rules and the SOC agent', 'Password-confirmed responses', 'Signed audit trail and export', p.id === 'enterprise' ? 'Priority support and onboarding' : 'Email support'].map(t => h('li', {}, icon('check', 14), t))),
-        admin ? btn(cur ? 'Renew ' + p.name : 'Choose ' + p.name, { class: 'btn ' + (p.id === 'professional' ? 'pri' : ''), onclick: () => order(p) }) : null);
+        h('ul', { class: 'feat' }, (p.id === 'free' ? [p.seats_label, `${b.free_limits.uploads} uploads and ${b.free_limits.events.toLocaleString('en-US')} events a month`, 'All detection rules and the SOC agent', 'Sample incident to explore', 'Community support']
+          : [p.seats_label, 'Unlimited uploads and events', 'All detection rules and the SOC agent', 'Password-confirmed responses', 'Signed audit trail and export', p.id === 'enterprise' ? 'Priority support and onboarding' : 'Email support']).map(t => h('li', {}, icon('check', 14), t))),
+        p.id === 'free' ? h('span', { class: 'mut small' }, cur ? 'You can upgrade at any time.' : 'Every workspace falls back to Free if a paid plan ends.') : admin ? btn(cur ? 'Renew ' + p.name : 'Choose ' + p.name, { class: 'btn ' + (p.id === 'professional' ? 'pri' : ''), onclick: () => order(p) }) : null);
     })));
   const order = async p => {
     try { const o = await api('/billing/orders', { method: 'POST', body: { plan: p.id, cycle: billCycle } }); payModal(o, b); }

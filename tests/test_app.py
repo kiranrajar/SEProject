@@ -32,9 +32,9 @@ def adm():
     assert mk().get("/api/session").json()["first"] is True
     r = signup("a@x.io", name="Kiran Rajar").json(); assert r["role"] == "admin" and r["first"] is True
     c = mk(); login(c, "a@x.io")
-    # A new organisation must buy a subscription before it can use the tool.
-    assert c.get("/api/session").json()["subscription"]["active"] is False
-    assert c.get("/api/alerts").status_code == 402 and c.get("/api/me").status_code == 200 and c.get("/api/billing").status_code == 200
+    # A new organisation starts on the Free plan and can use every feature straight away.
+    sub = c.get("/api/session").json()["subscription"]; assert sub["active"] is True and sub["status"] == "free"
+    assert c.get("/api/alerts").status_code == 200 and c.get("/api/billing").json()["plan"] == "free"
     r = c.post("/api/billing/activate", json={"licence": licence("enterprise", ref="RB-ENT001")}); assert r.status_code == 200 and r.json()["active"] is True, r.text
     return c
 
@@ -285,7 +285,7 @@ def test_users_see_only_their_own_data(adm):
 # ---- subscriptions ----
 def test_billing_plans_and_order_flow(adm):
     b = adm.get("/api/billing").json()
-    assert [p["id"] for p in b["plans"]] == ["starter", "professional", "enterprise"] and b["plans"][0]["monthly"] == 15000 and b["plans"][1]["yearly"] == 350000
+    assert [p["id"] for p in b["plans"]] == ["free", "starter", "professional", "enterprise"] and b["plans"][1]["monthly"] == 15000 and b["plans"][2]["yearly"] == 350000
     assert b["workspace_id"].startswith("WS-") and b["status"] == "active" and b["plan"] == "enterprise" and b["seats"] == 0
     o = adm.post("/api/billing/orders", json={"plan": "professional", "cycle": "yearly"}).json()
     assert o["ref"].startswith("RB-") and o["amount"] == 350000 and o["status"] == "awaiting_payment" and o["currency"] == "PKR"
@@ -318,17 +318,18 @@ def test_licence_keys_are_checked(adm):
     n = len(adm.get("/api/users").json())
     r = bad(licence("starter", seats=n - 1)); assert r.status_code == 400 and "allows" in r.json()["detail"]
 
-def test_seat_limit_and_expiry_lock_the_workspace(adm):
+def test_seat_limit_and_expiry_fall_back_to_free(adm):
     n = len(adm.get("/api/users").json())
     assert adm.post("/api/billing/activate", json={"licence": licence("starter", seats=n + 1, months=1)}).json()["seats"] == n + 1
     assert signup("seat1@x.io").status_code == 200
     r = signup("seat2@x.io"); assert r.status_code == 403 and "allows" in r.json()["detail"]
     assert adm.post("/api/users", json={"name": "X", "email": "seat3@x.io", "password": PW, "role": "viewer"}).status_code == 403
     r = adm.post("/api/billing/orders", json={"plan": "starter"}); assert r.status_code == 400                     # too many users for Starter
-    # An ended subscription pauses the tool but keeps the data, and renewing brings everything back.
+    # An ended subscription falls back to the Free plan: data kept, limits back on; renewing lifts them again.
     assert adm.post("/api/billing/activate", json={"licence": licence("enterprise", expires=time.time() + 2)}).status_code == 200
     time.sleep(2.2)
-    assert adm.get("/api/alerts").status_code == 402 and adm.get("/api/billing").json()["status"] == "expired"
+    b = adm.get("/api/billing").json(); assert b["status"] == "free" and b["lapsed"] is True and b["lapsed_plan"] == "Enterprise"
+    assert adm.get("/api/alerts").status_code == 200 and signup("seat4@x.io").status_code == 403          # Free allows 2 users
     assert adm.post("/api/billing/activate", json={"licence": licence("enterprise", months=12)}).status_code == 200
     assert adm.get("/api/alerts").status_code == 200
 
@@ -367,9 +368,9 @@ def test_payment_methods_and_banks(adm, monkeypatch):
     assert "via PayPal" in adm.get("/api/audit").json()[0]["detail"]
 
 def test_prices_and_methods_follow_the_organisations_country(adm):
-    b = adm.get("/api/billing").json(); assert b["currency"] == "PKR" and b["country"] == "PK" and b["plans"][0]["monthly"] == 15000
+    b = adm.get("/api/billing").json(); assert b["currency"] == "PKR" and b["country"] == "PK" and b["plans"][1]["monthly"] == 15000
     b = adm.get("/api/billing", headers={"x-vercel-ip-country": "DE"}).json()             # Vercel tells us where the admin connects from
-    assert b["currency"] == "EUR" and b["country_chosen"] is False and [p["monthly"] for p in b["plans"]] == [55, 129, 279]
+    assert b["currency"] == "EUR" and b["country_chosen"] is False and [p["monthly"] for p in b["plans"]] == [0, 55, 129, 279]
     ids = [m["id"] for m in b["methods"]]; assert "intl_wire" in ids and "card" in ids and "jazzcash" not in ids and "raast" not in ids
     o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}, headers={"x-vercel-ip-country": "GB"}).json()
     assert o["currency"] == "GBP" and o["amount"] == 239
@@ -430,3 +431,28 @@ def test_paddle_webhook_ip_allowlist(monkeypatch):
 def test_checkout_page_has_its_own_policy():
     r = mk().get("/checkout.html"); assert r.status_code == 200 and "cdn.paddle.com" in r.headers["content-security-policy"]
     assert "paddle" not in mk().get("/").headers["content-security-policy"]                          # the app itself stays strict
+
+
+def test_free_plan_limits_and_sample_incident(adm, monkeypatch):
+    from app import billing as B
+    with db.tx() as t: saved = t.q("select v from meta where k='subscription'", one=True)["v"]; t.x("delete from meta where k='subscription'")
+    try:
+        b = adm.get("/api/billing").json(); assert b["plan"] == "free" and b["lapsed"] is False and b["limits"] == {"uploads": 5, "events": 2000}
+        assert [p["id"] for p in b["plans"]][0] == "free" and b["plans"][0]["monthly"] == 0
+        assert adm.post("/api/billing/orders", json={"plan": "free"}).status_code == 400                      # nothing to buy
+        an = mk(); login(an, "buyer@x.io")                                                                     # an analyst with no sample yet
+        r = an.post("/api/sample-incident"); assert r.status_code == 200 and r.json()["files"] == 5 and r.json()["alerts"] > 5
+        assert an.post("/api/sample-incident").status_code == 400                                              # once per person
+        assert len(an.get("/api/alerts").json()) == r.json()["alerts"]                                         # lands in their own workspace
+        assert adm.get("/api/billing").json()["usage"]["uploads"] == B.usage()["uploads"]                      # samples do not count
+        monkeypatch.setattr(B, "usage", lambda: {"uploads": 5, "events": 100})
+        r = up(adm, "more.json", EVE); assert r.status_code == 402 and "5 uploads a month" in r.json()["detail"]
+        assert up(adm, "more.json", EVE, dry=1).status_code == 200                                              # previews are still free
+        monkeypatch.setattr(B, "usage", lambda: {"uploads": 1, "events": 1999})
+        r = up(adm, "big.log", "\n".join(f"Jan  1 00:00:{i:02d} h sshd[1]: Failed password for root from 10.9.9.{i} port 22 ssh2" for i in range(5)))
+        assert r.status_code == 402 and "2,000 events" in r.json()["detail"]
+        monkeypatch.setenv("RB_FREE_TIER", "off")                                                               # vendor can switch Free off
+        assert adm.get("/api/alerts").status_code == 402 and adm.get("/api/billing").json()["status"] == "none"
+    finally:
+        with db.tx() as t: t.x("insert into meta(k,v) values('subscription',?)", (saved,))
+    assert adm.get("/api/billing").json()["plan"] == "enterprise"

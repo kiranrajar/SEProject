@@ -334,7 +334,8 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 /* subscription */
-.plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.plans{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:1200px){.plans{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .plan{display:flex;flex-direction:column;gap:10px;padding:18px;border:1px solid var(--rule);border-radius:var(--r-md);background:var(--well)}
 .plan.pop{border-color:rgba(79,179,191,.45)}
 .plan.cur{border-color:rgba(95,211,154,.5)}
