@@ -280,6 +280,28 @@ def paddle_on():
     return bool(os.environ.get("PADDLE_CLIENT_TOKEN") and os.environ.get("PADDLE_WEBHOOK_SECRET") and paddle_prices())
 
 
+def paddle_live(): return os.environ.get("PADDLE_ENV") == "production"
+
+
+_ips = {"at": 0.0, "nets": None}
+def paddle_ips():
+    """Paddle's webhook source addresses, from Paddle's own /ips endpoint (never hard-coded). Cached for an hour."""
+    import ipaddress, urllib.request
+    if _ips["nets"] is not None and time.time() - _ips["at"] < 3600: return _ips["nets"]
+    url = "https://api.paddle.com/ips" if paddle_live() else "https://sandbox-api.paddle.com/ips"
+    with urllib.request.urlopen(url, timeout=5) as r: data = json.load(r)
+    _ips.update(at=time.time(), nets=[ipaddress.ip_network(c) for c in data["data"]["ipv4_cidrs"]]); return _ips["nets"]
+
+
+def webhook_ip_ok(ip):
+    """True if the request comes from one of Paddle's addresses. Raises if the list cannot be fetched (the caller answers 503 so Paddle retries)."""
+    import ipaddress
+    if os.environ.get("PADDLE_IP_ALLOWLIST", "on").lower() == "off": return True
+    try: addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError: return False
+    return any(addr in n for n in paddle_ips())
+
+
 def paddle_checkout(oid, email):
     """What the checkout page needs to open Paddle's overlay for an order."""
     if not paddle_on(): raise PermissionError("Online payment is not set up on this deployment")
@@ -288,7 +310,8 @@ def paddle_checkout(oid, email):
     price = paddle_prices().get(f"{o['plan']}:{o['cycle']}")
     if not price: raise ValueError("Online payment is not available for this plan yet. Choose another payment method.")
     return {"environment": "production" if os.environ.get("PADDLE_ENV") == "production" else "sandbox", "token": os.environ["PADDLE_CLIENT_TOKEN"],
-            "price_id": price, "email": email, "custom_data": {"order_ref": o["ref"], "workspace": workspace_id()}, "order": o}
+            "price_id": price, "email": email, "custom_data": {"order_ref": o["ref"], "workspace": workspace_id()}, "order": o,
+            "pw_customer": _meta("paddle_customer") or ""}        # Paddle customer ID (ctm_...) for Paddle Retain, once Paddle has told us
 
 
 def paddle_verify(raw, header, now=None):
@@ -318,6 +341,7 @@ def paddle_event(ev):
         cs = t.q("select v from meta where k='subscription'", one=True)
         base = max(time.time(), json.loads(cs["v"])["expires"]) if cs and json.loads(cs["v"])["plan"] == o["plan"] else time.time()
         t.x("update orders set method='paddle', txn=? where id=?", (txn, o["id"]))
+        if str(d.get("customer_id", "")).startswith("ctm_"): _set_meta(t, "paddle_customer", d["customer_id"])
         _activate(t, o["plan"], PLANS[o["plan"]]["seats"], base + months * 30 * DAY, o["ref"], "paddle", "paddle")
     audit("paddle", "subscription_activated", f"{o['ref']} {o['plan']} paid online {cur} {tot.get('grand_total', '')} txn={txn}")
     return "activated"

@@ -390,6 +390,7 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
     o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
     assert adm.post(f"/api/billing/orders/{o['id']}/checkout").status_code == 403                    # not set up yet
     monkeypatch.setenv("PADDLE_CLIENT_TOKEN", "test_abc"); monkeypatch.setenv("PADDLE_WEBHOOK_SECRET", "pdl_ntfset_secret")
+    monkeypatch.setenv("PADDLE_IP_ALLOWLIST", "off")            # the test client has no real IP; the allowlist has its own test
     monkeypatch.setenv("PADDLE_PRICES", json.dumps({"enterprise:monthly": "pri_ent_m"}))
     assert adm.get("/api/billing").json()["online"] is True
     c = adm.post(f"/api/billing/orders/{o['id']}/checkout").json()
@@ -400,7 +401,7 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
         raw = json.dumps(ev).encode(); ts = str(int(ts or time.time()))
         sig = hmac.new(secret.encode(), ts.encode() + b":" + raw, hashlib.sha256).hexdigest()
         return mk().post("/api/paddle/webhook", content=raw, headers={"Paddle-Signature": f"ts={ts};h1={sig}", "content-type": "application/json"})
-    ev = {"event_type": "transaction.completed", "data": {"id": "txn_01abc", "currency_code": "USD", "custom_data": {"order_ref": o["ref"], "workspace": B.workspace_id()},
+    ev = {"event_type": "transaction.completed", "data": {"id": "txn_01abc", "currency_code": "USD", "customer_id": "ctm_01xyz", "custom_data": {"order_ref": o["ref"], "workspace": B.workspace_id()},
                                                           "details": {"totals": {"grand_total": "29900"}}}}
     assert hook(ev, secret="wrong").status_code == 401                                                # forged
     assert hook(ev, ts=time.time() - 600).status_code == 401                                         # replayed
@@ -413,6 +414,18 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
     assert paid["status"] == "paid" and paid["txn"] == "txn_01abc" and paid["method_label"] == "Paid online (Paddle)"
     assert adm.get("/api/billing").json()["plan"] == "enterprise" and adm.get("/api/alerts").status_code == 200
     assert "paid online USD 29900" in adm.get("/api/audit").json()[0]["detail"]
+    o3 = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
+    assert adm.post(f"/api/billing/orders/{o3['id']}/checkout").json()["pw_customer"] == "ctm_01xyz"     # Paddle Retain gets Paddle's customer ID
+
+def test_paddle_webhook_ip_allowlist(monkeypatch):
+    import ipaddress
+    from app import billing as B
+    monkeypatch.setattr(B, "paddle_ips", lambda: [ipaddress.ip_network("34.232.58.13/32"), ipaddress.ip_network("34.195.105.136/32")])
+    assert B.webhook_ip_ok("34.232.58.13") and not B.webhook_ip_ok("8.8.8.8") and not B.webhook_ip_ok("") and not B.webhook_ip_ok("not-an-ip")
+    assert mk().post("/api/paddle/webhook", content=b"{}").status_code == 403                 # wrong source, rejected before the signature
+    def down(): raise OSError("no network")
+    monkeypatch.setattr(B, "paddle_ips", down)
+    with pytest.raises(OSError): B.webhook_ip_ok("34.232.58.13")                              # list unavailable: the webhook answers 503 so Paddle retries
 
 def test_checkout_page_has_its_own_policy():
     r = mk().get("/checkout.html"); assert r.status_code == 200 and "cdn.paddle.com" in r.headers["content-security-policy"]

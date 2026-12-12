@@ -239,6 +239,11 @@ def billing_payment(r, s, b):
 def billing_checkout(r, s, b): return _billing_call(B.paddle_checkout, pid(r), s["email"])
 async def paddle_webhook(request: Request):
     """Paddle calls this after a payment. No session: the request is trusted only if its HMAC signature checks out."""
+    ip = request.headers.get("x-real-ip") if SERVERLESS else (request.client.host if request.client else "")   # Vercel's edge sets x-real-ip
+    try: ok_ip = await run_in_threadpool(B.webhook_ip_ok, ip)
+    except Exception:
+        log.warning("could not fetch Paddle webhook IP list"); return JSONResponse({"detail": "Try again later"}, status_code=503)
+    if not ok_ip: return JSONResponse({"detail": "Not allowed"}, status_code=403)
     raw = await request.body()
     if len(raw) > 512 * 1024 or not B.paddle_verify(raw, request.headers.get("paddle-signature", "")):
         return JSONResponse({"detail": "Invalid signature"}, status_code=401)

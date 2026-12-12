@@ -15,6 +15,7 @@
     if (c.environment === 'sandbox') Paddle.Environment.set('sandbox');
     Paddle.Initialize({
       token: c.token,
+      ...(c.pw_customer ? { pwCustomer: { id: c.pw_customer } } : {}),   // Paddle Retain: the Paddle customer ID (ctm_...), never our own ID or email
       eventCallback: ev => {
         if (ev.name === 'checkout.completed') waitForActivation();
         if (ev.name === 'checkout.closed' && !done) location.href = '/#/billing';
