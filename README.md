@@ -66,6 +66,30 @@ How an organisation buys access:
 
 4. The administrator pastes the key into **Activate a licence key**. The workspace unlocks until the key's end date.
 
+### Online payment with Paddle (cards, PayPal, Apple Pay, Google Pay)
+
+Stripe and PayPal do not accept merchants in Pakistan, so RiskByte uses Paddle as the merchant of record: Paddle takes the
+payment, handles sales tax/VAT worldwide and pays out to you. When it is set up, the payment dialog shows **Pay online**,
+which opens Paddle's checkout on `/checkout.html`. Paddle then calls `/api/paddle/webhook`, and RiskByte activates the
+subscription at once (no licence key needed).
+
+1. Apply for a Paddle seller account (start in the sandbox at sandbox-vendors.paddle.com).
+2. Create a product "RiskByte" with six prices: Starter, Professional and Enterprise, each monthly and yearly. Add
+   local-currency prices in Paddle if you want customers to pay in PKR, USD, EUR and so on.
+3. Create a client-side token, and a notification destination pointing to `https://<your-site>/api/paddle/webhook`
+   with the event `transaction.completed`.
+4. Set these in Vercel and redeploy:
+
+        PADDLE_ENV=sandbox            # production when you go live
+        PADDLE_CLIENT_TOKEN=test_...  # client-side token
+        PADDLE_WEBHOOK_SECRET=pdl_ntfset_...
+        PADDLE_PRICES={"starter:monthly":"pri_...","starter:yearly":"pri_...","professional:monthly":"pri_...",
+                       "professional:yearly":"pri_...","enterprise:monthly":"pri_...","enterprise:yearly":"pri_..."}
+
+Webhooks are accepted only with a valid `Paddle-Signature` (HMAC-SHA256 of `timestamp:body`, at most 30 seconds old), and
+only for this workspace's own orders, so one Paddle account can serve many RiskByte deployments. Repeated deliveries are
+harmless. Only the checkout page is allowed to load Paddle's script; the rest of the app keeps its strict security policy.
+
 Licence keys are signed with the vendor's Ed25519 private key; RiskByte checks them with the public key in
 `app/billing.py` (or `RB_LICENSE_PUBLIC_KEY`). A key cannot be forged, edited, reused or moved to another workspace.
 Create your own vendor key pair with `python tools/license.py keygen` and keep the private key out of the repository.

@@ -382,3 +382,38 @@ def test_prices_and_methods_follow_the_organisations_country(adm):
     assert adm.post("/api/billing/orders", json={"plan": "professional", "cycle": "yearly"}).json()["amount"] == 1390
     assert mk().post("/api/billing/profile", json={"country": "PK"}).status_code == 401
     assert adm.post("/api/billing/profile", json={"country": "PK"}).json()["currency"] == "PKR"
+
+def test_paddle_checkout_and_webhook(adm, monkeypatch):
+    import hmac, hashlib
+    from app import billing as B
+    assert adm.get("/api/billing").json()["online"] is False
+    o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
+    assert adm.post(f"/api/billing/orders/{o['id']}/checkout").status_code == 403                    # not set up yet
+    monkeypatch.setenv("PADDLE_CLIENT_TOKEN", "test_abc"); monkeypatch.setenv("PADDLE_WEBHOOK_SECRET", "pdl_ntfset_secret")
+    monkeypatch.setenv("PADDLE_PRICES", json.dumps({"enterprise:monthly": "pri_ent_m"}))
+    assert adm.get("/api/billing").json()["online"] is True
+    c = adm.post(f"/api/billing/orders/{o['id']}/checkout").json()
+    assert c["price_id"] == "pri_ent_m" and c["environment"] == "sandbox" and c["custom_data"] == {"order_ref": o["ref"], "workspace": B.workspace_id()}
+    o2 = adm.post("/api/billing/orders", json={"plan": "professional", "cycle": "yearly"}).json()
+    assert adm.post(f"/api/billing/orders/{o2['id']}/checkout").status_code == 400                   # no Paddle price for this plan
+    def hook(ev, secret="pdl_ntfset_secret", ts=None):
+        raw = json.dumps(ev).encode(); ts = str(int(ts or time.time()))
+        sig = hmac.new(secret.encode(), ts.encode() + b":" + raw, hashlib.sha256).hexdigest()
+        return mk().post("/api/paddle/webhook", content=raw, headers={"Paddle-Signature": f"ts={ts};h1={sig}", "content-type": "application/json"})
+    ev = {"event_type": "transaction.completed", "data": {"id": "txn_01abc", "currency_code": "USD", "custom_data": {"order_ref": o["ref"], "workspace": B.workspace_id()},
+                                                          "details": {"totals": {"grand_total": "29900"}}}}
+    assert hook(ev, secret="wrong").status_code == 401                                                # forged
+    assert hook(ev, ts=time.time() - 600).status_code == 401                                         # replayed
+    assert mk().post("/api/paddle/webhook", content=b"{}").status_code == 401                        # unsigned
+    assert hook({**ev, "event_type": "transaction.created"}).json()["status"] == "ignored"
+    assert hook({**ev, "data": {**ev["data"], "custom_data": {"order_ref": o["ref"], "workspace": "WS-OTHER"}}}).json()["status"] == "other workspace"
+    assert hook(ev).json()["status"] == "activated"
+    assert hook(ev).json()["status"] == "already paid"                                               # Paddle retries are harmless
+    paid = [x for x in adm.get("/api/billing").json()["orders"] if x["id"] == o["id"]][0]
+    assert paid["status"] == "paid" and paid["txn"] == "txn_01abc" and paid["method_label"] == "Paid online (Paddle)"
+    assert adm.get("/api/billing").json()["plan"] == "enterprise" and adm.get("/api/alerts").status_code == 200
+    assert "paid online USD 29900" in adm.get("/api/audit").json()[0]["detail"]
+
+def test_checkout_page_has_its_own_policy():
+    r = mk().get("/checkout.html"); assert r.status_code == 200 and "cdn.paddle.com" in r.headers["content-security-policy"]
+    assert "paddle" not in mk().get("/").headers["content-security-policy"]                          # the app itself stays strict

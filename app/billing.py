@@ -191,7 +191,7 @@ def order(oid):
     o = q("select * from orders where id=?", (oid,), one=True)
     if not o: raise LookupError("Order not found")
     d = dict(o); d["plan_name"] = PLANS.get(d["plan"], {}).get("name", d["plan"])
-    d["method_label"] = METHODS.get(d["method"], {}).get("label", "Demo payment" if d["method"] == "demo" else d["method"]); return d
+    d["method_label"] = METHODS.get(d["method"], {}).get("label", {"demo": "Demo payment", "paddle": "Paid online (Paddle)"}.get(d["method"], d["method"])); return d
 
 
 def orders(): return [order(o["id"]) for o in q("select id from orders order by id desc limit 50")]
@@ -262,3 +262,62 @@ def activate_licence(key, who):
 def plan_list(currency=CURRENCY):
     return [{"id": k, **v, "monthly": price(k, "monthly", currency), "yearly": price(k, "yearly", currency), "currency": currency, "seats_label": seats_label(v["seats"])}
             for k, v in PLANS.items()]
+
+
+# ---------- Paddle (online checkout: cards, PayPal, Apple Pay, Google Pay; Paddle is the merchant of record and handles tax) ----------
+# PADDLE_ENV=sandbox|production, PADDLE_CLIENT_TOKEN (client-side token), PADDLE_WEBHOOK_SECRET (pdl_ntfset_...),
+# PADDLE_PRICES = JSON mapping "plan:cycle" to a Paddle price ID, e.g. {"starter:monthly": "pri_01h...", "starter:yearly": "pri_01h..."}.
+import hmac, hashlib
+PADDLE_TOLERANCE = 30          # seconds; Paddle signs every delivery afresh, so old signatures mean a replay
+
+
+def paddle_prices():
+    try: return json.loads(os.environ.get("PADDLE_PRICES", "") or "{}")
+    except ValueError: return {}
+
+
+def paddle_on():
+    return bool(os.environ.get("PADDLE_CLIENT_TOKEN") and os.environ.get("PADDLE_WEBHOOK_SECRET") and paddle_prices())
+
+
+def paddle_checkout(oid, email):
+    """What the checkout page needs to open Paddle's overlay for an order."""
+    if not paddle_on(): raise PermissionError("Online payment is not set up on this deployment")
+    o = order(oid)
+    if o["status"] == "paid": raise ValueError("This order is already paid")
+    price = paddle_prices().get(f"{o['plan']}:{o['cycle']}")
+    if not price: raise ValueError("Online payment is not available for this plan yet. Choose another payment method.")
+    return {"environment": "production" if os.environ.get("PADDLE_ENV") == "production" else "sandbox", "token": os.environ["PADDLE_CLIENT_TOKEN"],
+            "price_id": price, "email": email, "custom_data": {"order_ref": o["ref"], "workspace": workspace_id()}, "order": o}
+
+
+def paddle_verify(raw, header, now=None):
+    """Check the Paddle-Signature header: ts=<unix>;h1=<hex HMAC-SHA256 of 'ts:raw body'>. h1 may repeat during secret rotation."""
+    secret = os.environ.get("PADDLE_WEBHOOK_SECRET", "")
+    parts = [p.split("=", 1) for p in (header or "").split(";") if "=" in p]
+    ts = next((v for k, v in parts if k == "ts"), ""); sigs = [v for k, v in parts if k == "h1"]
+    if not secret or not ts.isdigit() or not sigs: return False
+    if abs((now or time.time()) - int(ts)) > PADDLE_TOLERANCE: return False
+    want = hmac.new(secret.encode(), ts.encode() + b":" + raw, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(want, s) for s in sigs)
+
+
+def paddle_event(ev):
+    """Handle a verified webhook. Returns a short status for the response; only transaction.completed changes anything."""
+    if ev.get("event_type") != "transaction.completed": return "ignored"
+    d = ev.get("data") or {}; cd = d.get("custom_data") or {}
+    if cd.get("workspace") != workspace_id(): return "other workspace"
+    o = q("select * from orders where ref=?", (cd.get("order_ref", ""),), one=True)
+    if not o: return "unknown order"
+    if o["status"] == "paid": return "already paid"
+    months = CYCLES[o["cycle"]][0]; txn = str(d.get("id", ""))[:60]
+    tot = ((d.get("details") or {}).get("totals") or {}); cur = d.get("currency_code") or o["currency"]
+    with db.tx() as t:
+        t.lock(424206)
+        if t.q("select status from orders where id=?", (o["id"],), one=True)["status"] == "paid": return "already paid"
+        cs = t.q("select v from meta where k='subscription'", one=True)
+        base = max(time.time(), json.loads(cs["v"])["expires"]) if cs and json.loads(cs["v"])["plan"] == o["plan"] else time.time()
+        t.x("update orders set method='paddle', txn=? where id=?", (txn, o["id"]))
+        _activate(t, o["plan"], PLANS[o["plan"]]["seats"], base + months * 30 * DAY, o["ref"], "paddle", "paddle")
+    audit("paddle", "subscription_activated", f"{o['ref']} {o['plan']} paid online {cur} {tot.get('grand_total', '')} txn={txn}")
+    return "activated"

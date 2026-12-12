@@ -365,3 +365,8 @@ textarea.mono{width:100%;font-size:12.5px;resize:vertical}
 .payee b{color:#fff;font-weight:600}
 .country-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 14px;color:var(--tx2);font-size:13.5px}
 .country-row svg{color:var(--sig)}
+.checkout{max-width:520px;margin:12vh auto;padding:0 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}
+.checkout h1{font:650 26px var(--disp);color:#fff;margin:6px 0 0}
+.online-pay{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px;border-radius:var(--r-md);border:1px solid rgba(95,211,154,.4);background:rgba(95,211,154,.07);margin-bottom:10px}
+.online-pay>div{display:flex;flex-direction:column;gap:3px}
+.online-pay b{color:#fff}

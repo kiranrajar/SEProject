@@ -213,7 +213,7 @@ def del_user(r, s, b):
 def billing(r, s, b):
     pr = B.profile(where(r))
     st = B.state(); out = {**st, "workspace_id": B.workspace_id(), "plans": B.plan_list(pr["currency"]), "currency": pr["currency"], "currency_name": B.CURRENCY_NAMES[pr["currency"]],
-                           "country": pr["country"], "country_name": B.COUNTRIES[pr["country"]], "country_chosen": pr["chosen"], "payment_mode": B.mode()}
+                           "country": pr["country"], "country_name": B.COUNTRIES[pr["country"]], "country_chosen": pr["chosen"], "payment_mode": B.mode(), "online": B.paddle_on()}
     if s["role"] == "admin": out.update(orders=B.orders(), instructions=B.instructions(), methods=B.method_list(pr["currency"]), all_methods=[{"id": k, **B.METHODS[k], "payee": B.payee(k)} for k in B.enabled_methods()], banks=B.BANKS,
                                         countries=[{"code": k, "name": v, "currency": B.currency_for(k)} for k, v in sorted(B.COUNTRIES.items(), key=lambda kv: (kv[0] == "ZZ", kv[1]))])
     return out
@@ -235,6 +235,17 @@ def billing_payment(r, s, b):
     txn = field(b, "reference", 60)
     if not re.fullmatch(r"[A-Za-z0-9\-_/ ]{4,60}", txn): raise HTTPException(400, "Enter the transaction ID exactly as it appears on your receipt")
     return _billing_call(B.submit_payment, pid(r), method, txn, s["email"], field(b, "bank", 60, False))
+@api("/billing/orders/{id:int}/checkout", ["POST"], role="admin", paid=False)
+def billing_checkout(r, s, b): return _billing_call(B.paddle_checkout, pid(r), s["email"])
+async def paddle_webhook(request: Request):
+    """Paddle calls this after a payment. No session: the request is trusted only if its HMAC signature checks out."""
+    raw = await request.body()
+    if len(raw) > 512 * 1024 or not B.paddle_verify(raw, request.headers.get("paddle-signature", "")):
+        return JSONResponse({"detail": "Invalid signature"}, status_code=401)
+    try: ev = json.loads(raw)
+    except ValueError: return JSONResponse({"detail": "Body must be JSON"}, status_code=400)
+    return JSONResponse({"status": await run_in_threadpool(B.paddle_event, ev)})
+ROUTES.append(Route("/api/paddle/webhook", paddle_webhook, methods=["POST"]))
 @api("/billing/orders/{id:int}/demo-pay", ["POST"], role="admin", paid=False)
 def billing_demo_pay(r, s, b): return _billing_call(B.demo_pay, pid(r), s["email"])
 @api("/billing/activate", ["POST"], role="admin", paid=False)
@@ -428,6 +439,10 @@ def audit_export(r, s, b):
 SEC = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
        "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Strict-Transport-Security": "max-age=63072000", "Cache-Control": "no-store",
        "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
+# Only the checkout page may load Paddle's script and frames; the rest of the app keeps the strict policy above.
+CHECKOUT_CSP = ("default-src 'self'; script-src 'self' https://cdn.paddle.com; frame-src https://*.paddle.com https://*.paddle.io; "
+                "connect-src 'self' https://*.paddle.com https://*.paddle.io; img-src 'self' data: https://*.paddle.com; style-src 'self' 'unsafe-inline'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 class SecurityHeaders:
     def __init__(self, app): self.app = app
     async def __call__(self, scope, receive, send):
@@ -436,6 +451,7 @@ class SecurityHeaders:
             if m["type"] == "http.response.start":
                 h = MutableHeaders(scope=m)
                 for k, v in SEC.items(): h[k] = v
+                if scope["path"] in ("/checkout.html", "/checkout.js"): h["Content-Security-Policy"] = CHECKOUT_CSP
             await send(m)
         await self.app(scope, receive, wrapped)
 
