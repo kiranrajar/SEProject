@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>RiskByte · Pricing</title>
+<meta name="description" content="RiskByte plans and prices: a SOC workspace with detection rules, an AI SOC agent and a signed audit trail.">
+<link rel="icon" href="favicon-32.png"><link rel="stylesheet" href="app.css?v=17">
+</head>
+<body>
+<main class="pricing view">
+  <div class="brand"><img src="logo.png" alt="" class="logo" width="26" height="26">RiskByte</div>
+  <div class="bar">
+    <div>
+      <h1>Plans and pricing</h1>
+      <p class="lead">Every plan includes all detection rules and the SOC agent. Prices are shown in your local currency where available.</p>
+    </div>
+    <div class="seg" role="group" aria-label="Billing period">
+      <button type="button" id="month" class="on" aria-pressed="true">Monthly</button>
+      <button type="button" id="year" aria-pressed="false">Yearly · 2 months free</button>
+    </div>
+  </div>
+  <p id="msg" class="err" role="alert" hidden></p>
+  <div id="tiers" class="plans three" aria-live="polite"></div>
+  <p class="mut small">Payments are processed by Paddle, our merchant of record, which also handles sales tax. Card details never reach RiskByte.
+    Want to try first? Every workspace starts on the Free plan. <a href="/">Sign in or create a workspace</a>.</p>
+</main>
+<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+<script src="pricing.js?v=17"></script>
+</body>
+</html>

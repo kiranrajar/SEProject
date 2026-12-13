@@ -351,7 +351,33 @@ def paddle_on():
     return bool(os.environ.get("PADDLE_CLIENT_TOKEN") and os.environ.get("PADDLE_WEBHOOK_SECRET") and paddle_prices())
 
 
-def paddle_live(): return os.environ.get("PADDLE_ENV") == "production"
+class PaddleConfigError(RuntimeError):
+    """Paddle settings are missing or point at the wrong account. Callers answer 503 with the message."""
+
+
+def paddle_env():
+    """'sandbox' or 'production' from PADDLE_ENV. There is no default: an unset or misspelt value raises, so the app never
+    quietly talks to the wrong Paddle account. The client-side token must belong to the same environment (test_ / live_)."""
+    env = os.environ.get("PADDLE_ENV", "").strip().lower()
+    if env not in ("sandbox", "production"): raise PaddleConfigError("PADDLE_ENV must be set to 'sandbox' or 'production'")
+    tok = os.environ.get("PADDLE_CLIENT_TOKEN", "")
+    if tok and not tok.startswith("test_" if env == "sandbox" else "live_"):
+        raise PaddleConfigError(f"PADDLE_CLIENT_TOKEN is not a {env} token (sandbox tokens start with test_, live ones with live_)")
+    return env
+
+
+def paddle_live(): return paddle_env() == "production"
+
+
+def paddle_config(country=""):
+    """Public settings for the pricing page: environment, client-side token, price IDs and the visitor's country. No secrets.
+    country is only passed on when it is a real two-letter code; otherwise Paddle works out the location from the visitor's IP."""
+    tok, prices = os.environ.get("PADDLE_CLIENT_TOKEN", ""), paddle_prices()
+    if not tok or not prices: raise PaddleConfigError("Online payment is not set up on this deployment")
+    c = (country or "").strip().upper()
+    return {"environment": paddle_env(), "token": tok,
+            "prices": {k: v for k, v in prices.items() if k.split(":")[0] in PAID and k.split(":")[-1] in CYCLES},
+            "country": c if len(c) == 2 and c.isalpha() and c not in ("XX", "ZZ") else None}
 
 
 _ips = {"at": 0.0, "nets": None}
@@ -376,11 +402,12 @@ def webhook_ip_ok(ip):
 def paddle_checkout(oid, email):
     """What the checkout page needs to open Paddle's overlay for an order."""
     if not paddle_on(): raise PermissionError("Online payment is not set up on this deployment")
+    env = paddle_env()                                     # before anything else: never open a checkout against a guessed account
     o = order(oid)
     if o["status"] == "paid": raise ValueError("This order is already paid")
     price = paddle_prices().get(f"{o['plan']}:{o['cycle']}")
     if not price: raise ValueError("Online payment is not available for this plan yet. Choose another payment method.")
-    return {"environment": "production" if os.environ.get("PADDLE_ENV") == "production" else "sandbox", "token": os.environ["PADDLE_CLIENT_TOKEN"],
+    return {"environment": env, "token": os.environ["PADDLE_CLIENT_TOKEN"],
             "price_id": price, "email": email, "custom_data": {"order_ref": o["ref"], "workspace": workspace_id()}, "order": o,
             "pw_customer": _meta("paddle_customer") or ""}        # Paddle customer ID (ctm_...) for Paddle Retain, once Paddle has told us
 
