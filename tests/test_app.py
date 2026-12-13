@@ -427,6 +427,10 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
     assert hook({**ev, "data": {**ev["data"], "custom_data": {"order_ref": o["ref"], "workspace": "WS-OTHER"}}}).json()["status"] == "other workspace"
     assert hook(ev).json()["status"] == "activated"
     assert hook(ev).json()["status"] == "already paid"                                               # Paddle retries are harmless
+    first_expiry = adm.get("/api/billing").json()["expires"]
+    renew = {**ev, "data": {**ev["data"], "id": "txn_02renewal"}}                                     # Paddle bills the next period itself
+    assert hook(renew).json()["status"] == "renewed" and hook(renew).json()["status"] == "already paid"
+    assert adm.get("/api/billing").json()["expires"] - first_expiry > 29 * 86400                      # extended by one more cycle
     paid = [x for x in adm.get("/api/billing").json()["orders"] if x["id"] == o["id"]][0]
     assert paid["status"] == "paid" and "txn" not in paid and "method_label" not in paid                 # the buyer sees progress, not payment records
     assert adm.get("/api/billing").json()["plan"] == "enterprise" and adm.get("/api/alerts").status_code == 200
@@ -465,6 +469,9 @@ def test_paddle_environment_is_never_guessed(adm, monkeypatch):
 
 def test_pricing_and_welcome_pages():
     for path in ("/pricing", "/welcome"): assert mk().get(path).status_code == 200
+    for path in ("/terms", "/privacy", "/refunds", "/contact"):                                   # policies Paddle's reviewers look for
+        r = mk().get(path); assert r.status_code == 200 and "Riskurity" in r.text and "riskcurity@gmail.com" in r.text
+        assert "paddle" not in r.headers["content-security-policy"]
     assert "cdn.paddle.com" in mk().get("/pricing").headers["content-security-policy"]
     assert "paddle" not in mk().get("/welcome").headers["content-security-policy"]                                   # no Paddle script needed there
 

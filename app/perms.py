@@ -90,7 +90,7 @@ def scope(role, email): return "" if has(role, "data.view_all") else (email or "
 
 # ---------- audit visibility ----------
 # Entries about money, licences, failed sign-ins and the platform itself are for the developer only.
-SYSTEM_ACTIONS = ("order_created", "payment_submitted", "payment_verified", "payment_rejected", "subscription_activated",
+SYSTEM_ACTIONS = ("order_created", "payment_submitted", "payment_verified", "payment_rejected", "subscription_activated", "subscription_renewed",
                   "licence_activated", "billing_country_set", "login_failed", "audit_exported", "paddle_webhook")
 
 

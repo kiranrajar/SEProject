@@ -536,9 +536,11 @@ class VercelPath:
                 scope = dict(scope, path=path, raw_path=path.encode(), query_string=urlencode([(k, v) for k, v in qs if k != "__path"]).encode())
         await self.app(scope, receive, send)
 
-# Clean URLs for the public pricing page (also Paddle's default payment link) and the page Paddle returns to after checkout.
+# Clean URLs for the public pages: pricing (also Paddle's default payment link), the page Paddle returns to after checkout,
+# and the policies and contact page linked from every public page.
 STATIC = Path(__file__).parent / "static"
-for _page in ("pricing", "welcome"):
+PUBLIC_PAGES = ("pricing", "welcome", "terms", "privacy", "refunds", "contact")
+for _page in PUBLIC_PAGES:
     ROUTES.append(Route(f"/{_page}", (lambda f: lambda request: FileResponse(f))(STATIC / f"{_page}.html"), methods=["GET", "HEAD"]))
 
 async def http_error(request, exc): return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))

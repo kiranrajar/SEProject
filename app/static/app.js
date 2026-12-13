@@ -159,7 +159,8 @@ function authShell(content) {
           point('agent', 'Explains every alert', 'Risk score, MITRE ATT&CK technique, evidence and recommended steps.'),
           point('audit', 'Keeps a signed record', 'Every decision is written to a tamper-evident audit trail.'))),
       h('p', { class: 'auth-foot' }, 'Software Engineering project, Salim Habib University')),
-    h('main', { class: 'auth-form' }, h('div', { class: 'box view' }, h('div', { class: 'brand mob' }, logo(28), 'RiskByte'), content))));
+    h('main', { class: 'auth-form' }, h('div', { class: 'box view' }, h('div', { class: 'brand mob' }, logo(28), 'RiskByte'), content),
+      h('nav', { class: 'legal', 'aria-label': 'Policies' }, ...[['/pricing', 'Pricing'], ['/terms', 'Terms'], ['/privacy', 'Privacy'], ['/refunds', 'Refunds'], ['/contact', 'Contact']].map(([href, t]) => h('a', { href }, t))))));
 }
 function configView(msg) {
   authShell(h('div', {},
@@ -849,7 +850,7 @@ function payModal(o, b) {
       track(o)),
     h('div', { class: 'paymain' },
       h('div', { class: 'row', css: { alignItems: 'flex-start', flexWrap: 'nowrap' } }, h('div', { css: { flex: '1' } }, h('h2', {}, 'How would you like to pay?'), h('p', { class: 'mut small', css: { marginTop: '4px' } }, b.instructions)), x),
-      b.online ? [h('div', { class: 'online-pay' }, h('div', {}, h('b', {}, 'Pay online now'), h('span', {}, 'Card, PayPal, Apple Pay or Google Pay through Paddle. Your workspace unlocks when the payment is confirmed.')),
+      b.online ? [h('div', { class: 'online-pay' }, h('div', {}, h('b', {}, 'Pay online now'), h('span', {}, `Card, PayPal or Apple Pay through Paddle.${['PKR', 'AED', 'SAR'].includes(o.currency) ? ' Paddle charges this plan in US dollars, at the USD price shown on the pricing page.' : ''} Your workspace unlocks when the payment is confirmed.`)),
         h('a', { class: 'btn pri', href: `/checkout.html?order=${o.id}` }, 'Pay online')), h('div', { class: 'or' }, 'or pay directly and send us the reference')] : null,
       f)), { raw: true, wide: true });
 }

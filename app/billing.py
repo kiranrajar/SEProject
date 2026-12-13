@@ -424,22 +424,28 @@ def paddle_verify(raw, header, now=None):
 
 
 def paddle_event(ev):
-    """Handle a verified webhook. Returns a short status for the response; only transaction.completed changes anything."""
+    """Handle a verified webhook. Returns a short status for the response; only transaction.completed changes anything.
+    The first payment for an order activates its plan. Paddle then renews the subscription itself, and every renewal arrives
+    as another transaction.completed with the same order reference: each new transaction ID extends the plan by one cycle.
+    Retries of a transaction already handled change nothing."""
     if ev.get("event_type") != "transaction.completed": return "ignored"
     d = ev.get("data") or {}; cd = d.get("custom_data") or {}
     if cd.get("workspace") != workspace_id(): return "other workspace"
     o = q("select * from orders where ref=?", (cd.get("order_ref", ""),), one=True)
     if not o: return "unknown order"
-    if o["status"] == "paid": return "already paid"
     months = CYCLES[o["cycle"]][0]; txn = str(d.get("id", ""))[:60]
+    if o["status"] == "paid" and (not txn or txn == o["txn"]): return "already paid"
     tot = ((d.get("details") or {}).get("totals") or {}); cur = d.get("currency_code") or o["currency"]
     with db.tx() as t:
         t.lock(424206)
-        if t.q("select status from orders where id=?", (o["id"],), one=True)["status"] == "paid": return "already paid"
+        now = t.q("select status, txn from orders where id=?", (o["id"],), one=True)
+        renewal = now["status"] == "paid"
+        if renewal and (now["txn"] == txn or t.q("select 1 from meta where k=?", ("paddle_txn:" + txn,), one=True)): return "already paid"
         cs = t.q("select v from meta where k='subscription'", one=True)
-        base = max(time.time(), json.loads(cs["v"])["expires"]) if cs and json.loads(cs["v"])["plan"] == o["plan"] else time.time()
-        t.x("update orders set method='paddle', txn=? where id=?", (txn, o["id"]))
+        base = max(time.time(), json.loads(cs["v"])["expires"] or 0) if cs and json.loads(cs["v"])["plan"] == o["plan"] else time.time()
+        if renewal: _set_meta(t, "paddle_txn:" + txn, str(int(time.time())))
+        else: t.x("update orders set method='paddle', txn=? where id=?", (txn, o["id"]))
         if str(d.get("customer_id", "")).startswith("ctm_"): _set_meta(t, "paddle_customer", d["customer_id"])
         _activate(t, o["plan"], PLANS[o["plan"]]["seats"], base + months * 30 * DAY, o["ref"], "paddle", "paddle")
-    audit("paddle", "subscription_activated", f"{o['ref']} {o['plan']} paid online {cur} {tot.get('grand_total', '')} txn={txn}")
-    return "activated"
+    audit("paddle", "subscription_renewed" if renewal else "subscription_activated", f"{o['ref']} {o['plan']} paid online {cur} {tot.get('grand_total', '')} txn={txn}")
+    return "renewed" if renewal else "activated"

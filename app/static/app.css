@@ -526,6 +526,17 @@ details ul{padding-left:18px;margin-top:8px;color:var(--tx-2)}
 .pricing .lead{color:var(--tx-2);max-width:620px}
 .pricing .bar{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .pricing .err{margin:0}
+.doc{max-width:760px;margin:7vh auto;padding:0 24px 64px;display:flex;flex-direction:column;gap:12px;color:var(--tx-2);line-height:1.65}
+.doc .brand{padding:0;color:var(--tx);text-decoration:none;margin-bottom:8px}
+.doc h1{color:var(--tx)}
+.doc h2{color:var(--tx);font-size:16px;margin-top:14px}
+.doc ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
+.doc a:not(.btn):not(.brand){color:var(--cyan)}
+.legal{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;margin-top:24px;padding-top:16px;border-top:1px solid var(--line)}
+.legal a{color:var(--mut);text-decoration:none}
+.legal a:hover{color:var(--tx)}
+.auth-form{flex-direction:column;gap:8px}
+.auth-form .legal{width:min(380px,100%);border-top:0;margin-top:20px;padding-top:0}
 
 /* ---------- responsive ---------- */
 @media (max-width:1200px){
