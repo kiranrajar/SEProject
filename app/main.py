@@ -8,7 +8,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 from . import core as C, agent as A, db, billing as B, samples, perms as PM
@@ -249,6 +249,17 @@ def _billing_call(fn, *a):
     except LookupError as e: raise HTTPException(404, str(e))
     except PermissionError as e: raise HTTPException(403, str(e))
     except ValueError as e: raise HTTPException(400, str(e))
+    except B.PaddleConfigError as e:
+        log.error("Paddle is misconfigured: %s", e); raise HTTPException(503, str(e))
+@api("/paddle/config", public=True)
+def paddle_config(r, s, b):
+    """Public: what the pricing page needs to show Paddle prices (environment, client-side token, price IDs, visitor country). No secrets.
+    For a signed-in user it adds the workspace's Paddle customer ID (ctm_...) for Paddle Retain, once Paddle has told us it."""
+    out = _billing_call(B.paddle_config, where(r))
+    if not (SERVERLESS and not db.PG):
+        try: session(r, "billing.view"); out["pw_customer"] = B._meta("paddle_customer") or None
+        except HTTPException: pass
+    return out
 @api("/billing/orders", ["POST"], perm="billing.purchase", paid=False)
 def billing_order(r, s, b): return PM.order_view(_billing_call(B.create_order, field(b, "plan", 20), field(b, "cycle", 10, False) or "monthly", s["email"], where(r)), s["role"])
 @api("/billing/orders/{id:int}/payment", ["POST"], perm="billing.purchase", paid=False)
@@ -420,7 +431,7 @@ def reject(r, s, b):
 
 # ---------- agent ----------
 @api("/agent/ask", ["POST"], perm="agent.use")
-def agent_ask(r, s, b): return A.ask(field(b, "question", 500, False), s["email"], own(s))
+def agent_ask(r, s, b): return A.ask(field(b, "question", 500, False), s["email"], own(s), role=s["role"])
 @api("/agent/triage", ["POST"], perm="agent.triage")
 def agent_triage(r, s, b):
     res = A.triage(actor=A.AGENT, o=own(s)); audit(s["email"], "agent_triage", f"triaged={res['triaged']} proposed={res['proposed']}"); return {**res, "posture": A.posture(own(s))}
@@ -498,6 +509,7 @@ SEC = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data:; sty
 CHECKOUT_CSP = ("default-src 'self'; script-src 'self' https://cdn.paddle.com; frame-src https://*.paddle.com https://*.paddle.io; "
                 "connect-src 'self' https://*.paddle.com https://*.paddle.io; img-src 'self' data: https://*.paddle.com; style-src 'self' 'unsafe-inline'; "
                 "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+PADDLE_PAGES = ("/checkout.html", "/checkout.js", "/pricing", "/pricing.html", "/pricing.js")
 class SecurityHeaders:
     def __init__(self, app): self.app = app
     async def __call__(self, scope, receive, send):
@@ -506,7 +518,7 @@ class SecurityHeaders:
             if m["type"] == "http.response.start":
                 h = MutableHeaders(scope=m)
                 for k, v in SEC.items(): h[k] = v
-                if scope["path"] in ("/checkout.html", "/checkout.js"): h["Content-Security-Policy"] = CHECKOUT_CSP
+                if scope["path"] in PADDLE_PAGES: h["Content-Security-Policy"] = CHECKOUT_CSP
             await send(m)
         await self.app(scope, receive, wrapped)
 
@@ -523,6 +535,11 @@ class VercelPath:
                 path = "/" + (orig[0] if orig else "").lstrip("/")
                 scope = dict(scope, path=path, raw_path=path.encode(), query_string=urlencode([(k, v) for k, v in qs if k != "__path"]).encode())
         await self.app(scope, receive, send)
+
+# Clean URLs for the public pricing page (also Paddle's default payment link) and the page Paddle returns to after checkout.
+STATIC = Path(__file__).parent / "static"
+for _page in ("pricing", "welcome"):
+    ROUTES.append(Route(f"/{_page}", (lambda f: lambda request: FileResponse(f))(STATIC / f"{_page}.html"), methods=["GET", "HEAD"]))
 
 async def http_error(request, exc): return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 async def server_error(request, exc):

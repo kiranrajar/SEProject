@@ -487,15 +487,15 @@ async function detail(box, id) {
 }
 
 // ---------- agent ----------
-const SUGGEST = ['What should I do first?', 'Give me a summary', 'Top attackers', 'Show critical alerts', 'Which MITRE techniques are we seeing?', 'Any actions waiting for approval?', 'What can you detect?'];
+const SUGGEST = ['What should I do first?', 'Give me a summary', 'Logs uploaded', 'Recent events', 'Which MITRE techniques are we seeing?', 'Audit trail', 'Top attackers', 'Show critical alerts', 'Any actions waiting for approval?', 'What can you detect?'];
 async function pAgent(el) {
   const inner = h('div', { class: 'log-in' });
   const log = h('div', { class: 'log', 'aria-live': 'polite' }, inner);
-  const inp = h('input', { name: 'q', placeholder: 'Ask about an alert (#12), an IP, a user or a technique (T1110)', autocomplete: 'off', 'aria-label': 'Message the agent' });
+  const inp = h('input', { name: 'q', placeholder: 'Ask about logs, events, audit trail, MITRE ATT&CK (T1110), alerts (#12), IPs or users', autocomplete: 'off', 'aria-label': 'Message the agent' });
   const clear = btn('Clear', { class: 'btn ghost sm', onclick: () => { chat = []; draw(); inp.focus(); } });
   const draw = () => {
     inner.replaceChildren(...(chat.length ? chat.map(msgView) : [h('div', { class: 'chat-empty' }, logo(36),
-      h('h2', {}, 'Ask the RiskByte agent'), h('p', {}, 'It reads your alerts, events and response queue and answers from that data, citing alert numbers. Free-form questions go to the optional local model when it is running.'),
+      h('h2', {}, 'Ask the RiskByte agent'), h('p', {}, 'It reads your uploaded logs, events, alerts, MITRE ATT&CK mappings, watchlist, response queue and audit trail. Free-form questions go to the optional local model when it is running.'),
       h('div', { class: 'chips' }, SUGGEST.map(t => h('button', { type: 'button', class: 'chip', onclick: () => send(t) }, t))))]));
     clear.style.display = chat.length ? '' : 'none';
     log.scrollTop = log.scrollHeight;

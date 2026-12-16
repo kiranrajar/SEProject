@@ -62,7 +62,7 @@ def test_permission_registry_is_deny_by_default():
 
 
 def test_every_private_endpoint_needs_sign_in():
-    public = {"/api/health", "/api/signup", "/api/login", "/api/session", "/api/paddle/webhook"}
+    public = {"/api/health", "/api/signup", "/api/login", "/api/session", "/api/paddle/webhook", "/api/paddle/config", "/pricing", "/welcome"}
     c = T.mk()
     for r in ROUTES:
         if r.path in public or "{" in r.path: continue

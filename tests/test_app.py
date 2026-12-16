@@ -191,7 +191,26 @@ def test_agent_on_uploaded_incident(adm):
     assert ask("give me a summary")["answer"]
     assert ask("anything about gobuster?")["engine"] == "search"
     assert ask("")["answer"] and ask("zzzz qqqq")["engine"] == "agent"
+    assert ask("logs uploaded")["table"]["rows"]
+    assert ask("recent events")["table"]["rows"]
+    assert "intact" in ask("audit trail")["answer"].lower() and ask("audit trail")["table"]["rows"]
+    assert ask("watchlist")["table"]["rows"]
+    assert ask("explain the MITRE framework")["table"]["rows"]
+    assert ask("Credential Access")["table"]["rows"]
     t = adm.post("/api/agent/triage").json(); assert t["triaged"] >= 12 and "posture" in t
+
+def test_agent_rich_context_and_empty_mitre_scoping(adm):
+    from app import agent as A
+    assert signup("emptyagent@x.io").json()["role"] == "analyst"
+    u = mk(); login(u, "emptyagent@x.io")
+    assert "covers" in u.post("/api/agent/ask", json={"question": "Which MITRE techniques are we seeing?"}).json()["answer"]
+    assert "No log files" in u.post("/api/agent/ask", json={"question": "logs uploaded"}).json()["answer"]
+    ctx_adm = A._context("a@x.io", "", "admin")
+    assert {"posture", "files", "events", "alerts", "mitre", "actions", "watchlist", "audit"} <= set(ctx_adm)
+    assert all(e["action"] not in {"login_failed", "payment_submitted"} for e in ctx_adm["audit"]["recent"])
+    ctx_u = A._context("emptyagent@x.io", "emptyagent@x.io", "analyst")
+    assert ctx_u["files"] == [] and ctx_u["alerts"] == []
+    assert all(e["actor"] == "emptyagent@x.io" for e in ctx_u["audit"]["recent"])
 def test_iocs(adm):
     assert adm.post("/api/iocs", json={"value": "evil.example.com", "note": "test"}).json()["kind"] == "domain"
     assert adm.post("/api/iocs", json={"value": "not a domain!"}).status_code == 400
@@ -405,6 +424,7 @@ def test_paddle_checkout_and_webhook(adm, monkeypatch):
     assert adm.get("/api/billing").json()["online"] is False
     o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()
     assert adm.post(f"/api/billing/orders/{o['id']}/checkout").status_code == 403                    # not set up yet
+    monkeypatch.setenv("PADDLE_ENV", "sandbox")
     monkeypatch.setenv("PADDLE_CLIENT_TOKEN", "test_abc"); monkeypatch.setenv("PADDLE_WEBHOOK_SECRET", "pdl_ntfset_secret")
     monkeypatch.setenv("PADDLE_IP_ALLOWLIST", "off")            # the test client has no real IP; the allowlist has its own test
     monkeypatch.setenv("PADDLE_PRICES", json.dumps({"enterprise:monthly": "pri_ent_m"}))
@@ -442,6 +462,30 @@ def test_paddle_webhook_ip_allowlist(monkeypatch):
     def down(): raise OSError("no network")
     monkeypatch.setattr(B, "paddle_ips", down)
     with pytest.raises(OSError): B.webhook_ip_ok("34.232.58.13")                              # list unavailable: the webhook answers 503 so Paddle retries
+
+def test_paddle_environment_is_never_guessed(adm, monkeypatch):
+    from app import billing as B
+    monkeypatch.setenv("PADDLE_CLIENT_TOKEN", "test_abc"); monkeypatch.setenv("PADDLE_WEBHOOK_SECRET", "pdl_ntfset_secret")
+    monkeypatch.setenv("PADDLE_PRICES", json.dumps({"starter:monthly": "pri_s_m", "starter:yearly": "pri_s_y", "bogus:monthly": "pri_x"}))
+    monkeypatch.delenv("PADDLE_ENV", raising=False)
+    r = mk().get("/api/paddle/config"); assert r.status_code == 503 and "PADDLE_ENV" in r.json()["detail"]          # unset: refuse, never default
+    o = adm.post("/api/billing/orders", json={"plan": "enterprise", "cycle": "monthly"}).json()          # enterprise: no seat limit
+    assert adm.post(f"/api/billing/orders/{o['id']}/checkout").status_code == 503
+    with pytest.raises(B.PaddleConfigError): B.paddle_live()                                                          # the webhook IP fetch refuses too
+    monkeypatch.setenv("PADDLE_ENV", "live"); assert mk().get("/api/paddle/config").status_code == 503                # misspelt
+    monkeypatch.setenv("PADDLE_ENV", "production"); assert "test_" in mk().get("/api/paddle/config").json()["detail"]  # sandbox token on live
+    monkeypatch.setenv("PADDLE_ENV", "sandbox")
+    c = mk().get("/api/paddle/config", headers={"x-vercel-ip-country": "gb"}).json()
+    assert c == {"environment": "sandbox", "token": "test_abc", "prices": {"starter:monthly": "pri_s_m", "starter:yearly": "pri_s_y"}, "country": "GB"}
+    assert mk().get("/api/paddle/config").json()["country"] is None                                                  # no header: Paddle detects by IP
+    assert mk().get("/api/paddle/config", headers={"x-vercel-ip-country": "XX"}).json()["country"] is None            # unknown is never sent to Paddle
+    assert "pw_customer" not in mk().get("/api/paddle/config").json() and "pw_customer" in adm.get("/api/paddle/config").json()
+    assert "secret" not in json.dumps(adm.get("/api/paddle/config").json()).lower()                                  # nothing secret leaves the server
+
+def test_pricing_and_welcome_pages():
+    for path in ("/pricing", "/welcome"): assert mk().get(path).status_code == 200
+    assert "cdn.paddle.com" in mk().get("/pricing").headers["content-security-policy"]
+    assert "paddle" not in mk().get("/welcome").headers["content-security-policy"]                                   # no Paddle script needed there
 
 def test_checkout_page_has_its_own_policy():
     r = mk().get("/checkout.html"); assert r.status_code == 200 and "cdn.paddle.com" in r.headers["content-security-policy"]
