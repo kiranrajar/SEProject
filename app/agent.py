@@ -2,11 +2,14 @@
 
 Deterministic triage and built-in skills run locally. Free-form Q&A and second-opinion summaries use Gemini
 when GEMINI_API_KEY is configured, or the optional local LLM (Ollama), and outputs are always labelled."""
-import os, re, json, math, time, urllib.request
+import os, re, json, math, time, logging, urllib.request, urllib.error
 from collections import Counter
 from pathlib import Path
 from . import core as C, perms as PM
 from .core import q, x, audit
+
+log = logging.getLogger("riskbyte.agent")
+LAST_ERROR = ""
 
 AGENT = "riskbyte-agent"
 OLLAMA = os.environ.get("OLLAMA_URL", "http://ollama:11434"); MODEL = os.environ.get("RB_MODEL", "qwen2.5:1.5b")
@@ -291,6 +294,8 @@ def ask(question, actor, o="", role=None):
     if _gemini_cfg()[0]:
         ans = _ask_gemini(qs, actor, o, role)
         if ans: return ans
+        if LAST_ERROR:
+            return {"answer": f"Gemini API call failed: {LAST_ERROR}", "engine": "error"}
     return _builtin_ask(qs, ql, actor, o, role)
 
 def _builtin_ask(qs, ql, actor, o="", role=None):
@@ -456,13 +461,16 @@ def _gemini_cfg():
         model = model or _dotenv_val("GEMINI_MODEL")
     return key, model or GEMINI_DEFAULT_MODEL
 
-def generate(prompt, system="", timeout=30):
+def generate(prompt, system="", timeout=18):
     """Call Gemini when configured, otherwise fall back to local Ollama. Returns (text, engine) or (None, None)."""
+    global LAST_ERROR
+    LAST_ERROR = ""
     key, model = _gemini_cfg()
     if key:
         payload = {"contents": [{"parts": [{"text": prompt}]}]}
         if system: payload["systemInstruction"] = {"parts": [{"text": system}]}
         body = json.dumps(payload).encode()
+        errors = []
         for m in dict.fromkeys((model, "gemini-3.1-flash-lite-preview")):
             try:
                 rq = urllib.request.Request(
@@ -472,8 +480,17 @@ def generate(prompt, system="", timeout=30):
                 parts = res.get("candidates", [{}])[0].get("content", {}).get("parts", [])
                 text = "".join(p.get("text", "") for p in parts).strip()
                 if text: return text, "gemini"
-            except Exception:
-                continue
+                errors.append(f"{m}: empty response")
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "ignore")[:240]
+                msg = f"{m}: HTTP {e.code} {detail}"
+                errors.append(msg)
+                log.warning("Gemini API error: %s", msg)
+            except Exception as e:
+                msg = f"{m}: {type(e).__name__}: {e}"
+                errors.append(msg)
+                log.warning("Gemini request failed: %s", msg)
+        LAST_ERROR = " | ".join(errors)
     try:
         full_prompt = f"{system}\n\n{prompt}".strip() if system else prompt
         r = urllib.request.Request(f"{OLLAMA}/api/generate", json.dumps({"model": MODEL, "prompt": full_prompt, "stream": False}).encode(), {"Content-Type": "application/json"})

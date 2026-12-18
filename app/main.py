@@ -130,7 +130,9 @@ def start_session(u):
 def health(r, s, b):
     try: q("select 1 as ok", one=True); dbok = True
     except Exception: dbok = False
-    return {"status": "ok" if dbok and not (SERVERLESS and not db.PG) else "degraded", "database": db.kind(), "database_ok": dbok}
+    gkey, gmodel = A._gemini_cfg()
+    return {"status": "ok" if dbok and not (SERVERLESS and not db.PG) else "degraded", "database": db.kind(), "database_ok": dbok,
+            "gemini_configured": bool(gkey), "gemini_model": gmodel}
 
 @api("/signup", ["POST"], public=True)
 def signup(r, s, b):
