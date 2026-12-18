@@ -6,6 +6,8 @@ services:
     environment:
       RB_INSECURE_DEV: "1"            # remove once served over HTTPS (enables __Host- Secure cookie)
       OLLAMA_URL: http://ollama:11434
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
     volumes: [rbdata:/data]
   ollama:                              # optional CPU-only AI: docker compose --profile ai up -d
     image: ollama/ollama
