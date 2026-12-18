@@ -1,6 +1,6 @@
 """RiskByte tests. Run on SQLite by default; set DATABASE_URL to a throwaway Postgres database to run the same suite there."""
 import os, io, json, sqlite3, tempfile, zipfile
-os.environ["RB_DATA"] = tempfile.mkdtemp(); os.environ["RB_DEVELOPER_EMAILS"] = "dev@riskbyte.io"; os.environ["RB_RSA_BITS"] = "2048"; os.environ["OLLAMA_URL"] = "http://127.0.0.1:9"
+os.environ["RB_DATA"] = tempfile.mkdtemp(); os.environ["RB_DEVELOPER_EMAILS"] = "dev@riskbyte.io"; os.environ["RB_RSA_BITS"] = "2048"; os.environ["RB_DISABLE_DOTENV"] = "1"; os.environ.pop("GEMINI_API_KEY", None)
 import base64, time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization

@@ -468,7 +468,7 @@ async function detail(box, id) {
     dsec('What happened', narr,
       edit ? h('div', { class: 'row', css: { marginTop: '14px' } }, btn('Ask AI for a second opinion', { class: 'btn sm', onclick: async e => {
         const b = e.currentTarget; busy(b, true, 'Asking AI…');
-        try { const r = await api(`/alerts/${id}/ai`, { method: 'POST' }); aiOut.replaceChildren(h('div', { class: 'ai-out' }, r.available ? [h('b', {}, (r.engine === 'gemini' ? 'Gemini AI' : 'Local model') + ' (check it against the evidence): '), r.summary] : r.hint)); }
+        try { const r = await api(`/alerts/${id}/ai`, { method: 'POST' }); aiOut.replaceChildren(h('div', { class: 'ai-out' }, r.available ? [h('b', {}, 'Gemini AI (check it against the evidence): '), r.summary] : r.hint)); }
         catch (x) { aiOut.replaceChildren(errBox(x.message)); } busy(b, false); } }, 'agent')) : null, aiOut),
     d.playbook.length ? dsec('Recommended steps', h('ol', { class: 'steps' }, d.playbook.map(t => h('li', {}, t)))) : null,
     dsec('Respond',
@@ -495,7 +495,7 @@ async function pAgent(el) {
   const clear = btn('Clear', { class: 'btn ghost sm', onclick: () => { chat = []; draw(); inp.focus(); } });
   const draw = () => {
     inner.replaceChildren(...(chat.length ? chat.map(msgView) : [h('div', { class: 'chat-empty' }, logo(36),
-      h('h2', {}, 'Ask the RiskByte agent'), h('p', {}, 'It reads your uploaded logs, events, alerts, MITRE ATT&CK mappings, watchlist, response queue and audit trail. Free-form questions use Gemini AI or the optional local model when configured.'),
+      h('h2', {}, 'Ask the RiskByte agent'), h('p', {}, 'It reads your uploaded logs, events, alerts, MITRE ATT&CK mappings, watchlist, response queue and audit trail. Questions use Gemini AI when GEMINI_API_KEY is configured, otherwise built-in skills.'),
       h('div', { class: 'chips' }, SUGGEST.map(t => h('button', { type: 'button', class: 'chip', onclick: () => send(t) }, t))))]));
     clear.style.display = chat.length ? '' : 'none';
     log.scrollTop = log.scrollHeight;
@@ -515,7 +515,7 @@ async function pAgent(el) {
 }
 function msgView(m) {
   if (m.me) return h('div', { class: 'msg me' }, m.me);
-  const ENG = { agent: 'Built-in skills', search: 'Log search', gemini: 'Gemini AI', 'local-llm': 'Local model', error: 'Error' };
+  const ENG = { agent: 'Built-in skills', search: 'Log search', gemini: 'Gemini AI', error: 'Error' };
   const bd = h('div', { class: 'bd' });
   if (m.wait) bd.append(h('span', { class: 'typing', 'aria-label': 'Thinking' }, h('i'), h('i'), h('i')));
   else {

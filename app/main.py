@@ -1,5 +1,5 @@
 """RiskByte HTTP API (Starlette) and static UI."""
-import os, re, json, time, uuid, hmac, hashlib, secrets, inspect, logging, urllib.request
+import os, re, json, time, uuid, hmac, hashlib, secrets, inspect, logging
 from pathlib import Path
 from argon2 import PasswordHasher
 from starlette.applications import Starlette
@@ -402,7 +402,7 @@ def ai(r, s, b):
               "Cite evidence as [E<id>]. If the data does not support a statement, reply INSUFFICIENT_DATA.\n<data>" + json.dumps({"alert": a["title"], "events": [{"id": f"E{e['id']}", "msg": e["msg"], "src": e["src_ip"]} for e in evs]}) + "</data>")
     text, engine = A.generate(prompt, timeout=60)
     if not text:
-        return {"available": False, "hint": f"No AI model is configured or running. Set GEMINI_API_KEY, or start Ollama: docker compose --profile ai up -d && docker compose exec ollama ollama pull {A.MODEL}"}
+        return {"available": False, "hint": "Gemini AI is not configured. Set GEMINI_API_KEY (and optionally GEMINI_MODEL) and restart or redeploy."}
     if set(re.findall(r"\[(E\d+)\]", text)) - ids: text = "INSUFFICIENT_DATA (the answer cited evidence that does not exist and was rejected)"
     audit(s["email"], "ai_summary", f"alert #{a['id']} ({engine})"); return {"available": True, "summary": text, "engine": engine}
 

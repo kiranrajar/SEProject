@@ -1,7 +1,7 @@
 """RiskByte SOC agent: triage, risk scoring, narratives, playbooks, auto-proposed responses and analyst Q&A.
 
-Deterministic triage and built-in skills run locally. Free-form Q&A and second-opinion summaries use Gemini
-when GEMINI_API_KEY is configured, or the optional local LLM (Ollama), and outputs are always labelled."""
+Deterministic triage and built-in skills run locally. Free-form Q&A and alert second-opinion summaries
+use the Google Gemini API when GEMINI_API_KEY is configured, and outputs are always labelled."""
 import os, re, json, math, time, logging, urllib.request, urllib.error
 from collections import Counter
 from pathlib import Path
@@ -12,7 +12,6 @@ log = logging.getLogger("riskbyte.agent")
 LAST_ERROR = ""
 
 AGENT = "riskbyte-agent"
-OLLAMA = os.environ.get("OLLAMA_URL", "http://ollama:11434"); MODEL = os.environ.get("RB_MODEL", "qwen2.5:1.5b")
 GEMINI_DEFAULT_MODEL = "gemini-3-flash-preview"
 SEVN = {1: "low", 2: "medium", 3: "high", 4: "critical"}
 TACTICS = ["Reconnaissance", "Initial Access", "Execution", "Persistence", "Privilege Escalation", "Defense Evasion",
@@ -456,48 +455,42 @@ def _dotenv_val(name):
 def _gemini_cfg():
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     model = os.environ.get("GEMINI_MODEL", "").strip()
-    if not key and not os.environ.get("VERCEL") and OLLAMA != "http://127.0.0.1:9":
+    if not key and not os.environ.get("VERCEL") and os.environ.get("RB_DISABLE_DOTENV") != "1":
         key = _dotenv_val("GEMINI_API_KEY")
         model = model or _dotenv_val("GEMINI_MODEL")
     return key, model or GEMINI_DEFAULT_MODEL
 
 def generate(prompt, system="", timeout=18):
-    """Call Gemini when configured, otherwise fall back to local Ollama. Returns (text, engine) or (None, None)."""
+    """Call Google Gemini when GEMINI_API_KEY is configured. Returns (text, engine) or (None, None)."""
     global LAST_ERROR
     LAST_ERROR = ""
     key, model = _gemini_cfg()
-    if key:
-        payload = {"contents": [{"parts": [{"text": prompt}]}]}
-        if system: payload["systemInstruction"] = {"parts": [{"text": system}]}
-        body = json.dumps(payload).encode()
-        errors = []
-        for m in dict.fromkeys((model, "gemini-3.1-flash-lite-preview")):
-            try:
-                rq = urllib.request.Request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-                    body, {"Content-Type": "application/json", "x-goog-api-key": key})
-                res = json.load(urllib.request.urlopen(rq, timeout=timeout))
-                parts = res.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                text = "".join(p.get("text", "") for p in parts).strip()
-                if text: return text, "gemini"
-                errors.append(f"{m}: empty response")
-            except urllib.error.HTTPError as e:
-                detail = e.read().decode("utf-8", "ignore")[:240]
-                msg = f"{m}: HTTP {e.code} {detail}"
-                errors.append(msg)
-                log.warning("Gemini API error: %s", msg)
-            except Exception as e:
-                msg = f"{m}: {type(e).__name__}: {e}"
-                errors.append(msg)
-                log.warning("Gemini request failed: %s", msg)
-        LAST_ERROR = " | ".join(errors)
-    try:
-        full_prompt = f"{system}\n\n{prompt}".strip() if system else prompt
-        r = urllib.request.Request(f"{OLLAMA}/api/generate", json.dumps({"model": MODEL, "prompt": full_prompt, "stream": False}).encode(), {"Content-Type": "application/json"})
-        text = json.load(urllib.request.urlopen(r, timeout=120))["response"].strip()
-        if text: return text, "local-llm"
-    except Exception:
-        pass
+    if not key:
+        return None, None
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    if system: payload["systemInstruction"] = {"parts": [{"text": system}]}
+    body = json.dumps(payload).encode()
+    errors = []
+    for m in dict.fromkeys((model, "gemini-3.1-flash-lite-preview")):
+        try:
+            rq = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                body, {"Content-Type": "application/json", "x-goog-api-key": key})
+            res = json.load(urllib.request.urlopen(rq, timeout=timeout))
+            parts = res.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if text: return text, "gemini"
+            errors.append(f"{m}: empty response")
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "ignore")[:240]
+            msg = f"{m}: HTTP {e.code} {detail}"
+            errors.append(msg)
+            log.warning("Gemini API error: %s", msg)
+        except Exception as e:
+            msg = f"{m}: {type(e).__name__}: {e}"
+            errors.append(msg)
+            log.warning("Gemini request failed: %s", msg)
+    LAST_ERROR = " | ".join(errors)
     return None, None
 
 def fallback(qs, actor, o="", role=None):
@@ -509,7 +502,7 @@ def fallback(qs, actor, o="", role=None):
     prompt = "<data>" + json.dumps(ctx) + "</data>\nQuestion: " + qs
     text, engine = generate(prompt, system=system)
     if text:
-        audit(actor, f"agent_{'gemini' if engine == 'gemini' else 'llm'}_answer", qs[:120])
+        audit(actor, "agent_gemini_answer", qs[:120])
         return {"answer": text, "engine": engine}
     stop = {"what", "show", "find", "about", "with", "from", "that", "there", "were", "have", "which", "where", "when", "events", "logs", "audit", "files", "anything", "tell"}
     words = sorted({w for w in re.findall(r"[A-Za-z0-9_./\-]{4,}", qs) if w.lower() not in stop}, key=len, reverse=True)

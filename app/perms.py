@@ -11,7 +11,7 @@ P = {
     "account.self": "Sign in and out, see and change your own account",
     # security operations
     "alerts.view": "See alerts in your scope, with their evidence and notes",
-    "alerts.manage": "Change status, add notes, propose responses, ask the local model",
+    "alerts.manage": "Change status, add notes, propose responses, ask Gemini AI",
     "alerts.assign_any": "Assign alerts to any teammate",
     "logs.upload": "Upload log files and load the sample incident",
     "files.view": "See ingested files in your scope",

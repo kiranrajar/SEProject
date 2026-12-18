@@ -11,10 +11,10 @@ CPU-only. No cloud APIs, no external fonts or CDNs.
 First visit shows sign-up: the first account becomes the organisation's administrator. Others sign up as analysts who see only their own data.
 New workspaces start on the Free plan; paid plans lift its limits (see **Subscriptions** below).
 
-Optional local LLM (small model, CPU) for free-form questions and second-opinion summaries:
+Optional Gemini AI for Q&A and second-opinion summaries (set in `.env` or Vercel Environment Variables):
 
-    docker compose --profile ai up -d
-    docker compose exec ollama ollama pull qwen2.5:1.5b
+    GEMINI_API_KEY=your_key_here
+    GEMINI_MODEL=gemini-3-flash-preview
 
 Without Docker:
 
