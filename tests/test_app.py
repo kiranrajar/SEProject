@@ -228,10 +228,13 @@ def test_gemini_agent_and_evidence_check(adm, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder-key")
     aid = adm.get("/api/alerts").json()[0]["id"]
     replies = iter([
+        {"candidates": [{"content": {"parts": [{"text": "Observed T1110 and T1190 across your alerts."}]}}]},
         {"candidates": [{"content": {"parts": [{"text": "Correlated brute force and web probing observed."}]}}]},
         {"candidates": [{"content": {"parts": [{"text": "Bad citation [E9999999]."}]}}]},
     ])
     monkeypatch.setattr(urllib.request, "urlopen", lambda rq, timeout=0: io.BytesIO(json.dumps(next(replies)).encode()))
+    m = adm.post("/api/agent/ask", json={"question": "Which MITRE techniques are we seeing?"}).json()
+    assert m["engine"] == "gemini" and "T1110" in m["answer"]
     r = adm.post("/api/agent/ask", json={"question": "correlate all findings"}).json()
     assert r["engine"] == "gemini" and "Correlated" in r["answer"]
     s = adm.post(f"/api/alerts/{aid}/ai").json()
